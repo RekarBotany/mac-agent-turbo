@@ -1,0 +1,107 @@
+diff --git a/omlx/patches/mlx_lm_mtp/batch_generator.py b/omlx/patches/mlx_lm_mtp/batch_generator.py
+index 0445025..061d8b5 100644
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -15,6 +15,7 @@ from __future__ import annotations
+ import contextlib
+ import inspect
+ import logging
++import os
+ import math
+ import time
+ import weakref
+@@ -1936,11 +1937,13 @@ def _dense_rescore(h_row: Any, head: Any, ids: Any, w_view: Any) -> Any:
+ class _CoarseDraftHead:
+     """MTP chain head that rescores a few coarse candidates per step."""
+ 
+-    def __init__(self, lang, mtp, coarse, w_view=None):
++    def __init__(self, lang, mtp, coarse, w_view=None, keep=None):
+         self.lang = lang
+         self.mtp = mtp
+         self.coarse = coarse
+         self._w_view = w_view
++        # keep: vocab ids of the coarse rows when the draft vocabulary is pruned
++        self._keep = keep
+ 
+     def hidden(self, hidden_states, tokens, cache):
+         """The head's ``(logits source, chain hidden)``.
+@@ -1960,6 +1963,8 @@ class _CoarseDraftHead:
+         h_row = h[:, -1, :]
+         approx = self.coarse(h_row).astype(mx.float32)
+         ids = top_k_indices(approx, _COARSE_CANDIDATES)
++        if self._keep is not None:
++            ids = mx.take(self._keep, ids)
+         if type(head) is nn.Linear:
+             exact = _dense_rescore(h_row, head, ids, self._w_view)
+         else:
+@@ -2185,20 +2190,42 @@ def _coarse_draft_head(model) -> Optional[_CoarseDraftHead]:
+     cached = _COARSE_HEADS.get(id(head))
+     if cached is None:
+         _quantize_mtp_fc(mtp)
+-        rows = _head_vocab(head)
++        # OMLX_MTP_DRAFT_VOCAB=<file of token ids, most frequent first>: the
++        # coarse draft head scores only the first OMLX_MTP_DRAFT_VOCAB_N ids
++        # (default 32768) at OMLX_MTP_DRAFT_VOCAB_BITS (default 4). Drafts are
++        # still verified with the full head, so outputs do not change.
++        keep = None
++        coarse_bits = _COARSE_HEAD_BITS
++        vocab_file = os.environ.get("OMLX_MTP_DRAFT_VOCAB")
++        if vocab_file:
++            n_keep = int(os.environ.get("OMLX_MTP_DRAFT_VOCAB_N", "32768"))
++            coarse_bits = int(os.environ.get("OMLX_MTP_DRAFT_VOCAB_BITS", "4"))
++            ids_list = []
++            with open(vocab_file) as fh:
++                for line in fh:
++                    line = line.strip()
++                    if line:
++                        ids_list.append(int(line.split()[0]))
++                    if len(ids_list) >= n_keep:
++                        break
++            ids_list = [i for i in ids_list if 0 <= i < _head_vocab(head)]
++            keep = mx.array(ids_list, dtype=mx.int32)
++            logger.info("MTP draft vocab pruned to %d ids at %d bits", len(ids_list), coarse_bits)
++        rows = _head_vocab(head) if keep is None else int(keep.shape[0])
+         parts = []
+         for start in range(0, rows, 16384):
+             end = min(rows, start + 16384)
++            sel = mx.arange(start, end) if keep is None else keep[start:end]
+             if is_dense:
+-                weight = head.weight[start:end]
++                weight = head.weight[sel] if keep is not None else head.weight[start:end]
+             else:
+                 weight = mx.dequantize(
+-                    *_head_rows(head, mx.arange(start, end)),
++                    *_head_rows(head, sel),
+                     group_size=head.group_size,
+                     bits=head.bits,
+                 )
+             part = mx.quantize(
+-                weight, group_size=_COARSE_HEAD_GROUP, bits=_COARSE_HEAD_BITS
++                weight, group_size=_COARSE_HEAD_GROUP, bits=coarse_bits
+             )
+             mx.eval(part)
+             parts.append(part)
+@@ -2207,19 +2234,19 @@ def _coarse_draft_head(model) -> Optional[_CoarseDraftHead]:
+             rows,
+             bias=False,
+             group_size=_COARSE_HEAD_GROUP,
+-            bits=_COARSE_HEAD_BITS,
++            bits=coarse_bits,
+         )
+         coarse.weight, coarse.scales, coarse.biases = (
+             mx.concatenate([part[i] for part in parts], axis=0) for i in range(3)
+         )
+         mx.eval(coarse.parameters())
+         w_view = _leading_row_view(head.weight) if is_dense else None
+-        cached = (coarse, w_view)
++        cached = (coarse, w_view, keep)
+         _COARSE_HEADS[id(head)] = cached
+         # The copy lives as long as its model.
+         weakref.finalize(head, _COARSE_HEADS.pop, id(head), None)
+-    coarse, w_view = cached
+-    return _CoarseDraftHead(lang, mtp, coarse, w_view=w_view)
++    coarse, w_view, keep = cached
++    return _CoarseDraftHead(lang, mtp, coarse, w_view=w_view, keep=keep)
+ 
+ 
+ def _trim_token_buffer(gen_batch: Any, n: int) -> None:

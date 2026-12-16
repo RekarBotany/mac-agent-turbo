@@ -2,7 +2,7 @@
 
 The fastest ways we found to run Qwen4-35B-A3B on an Apple Silicon Mac, measured end to end, with the tools, patches and scripts to reproduce them.
 
-On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~139 tok/s on code and ~116 tok/s on English prose** with a 6-bit build whose perplexity matches the 8-bit model (~133 / ~100 tok/s with the 8-bit model itself), 2.5x plain llama.cpp on code, in 31 GB of RAM.
+On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~143 tok/s on code and ~117 tok/s on English prose** with a 6-bit build whose perplexity matches the 8-bit model plus a pruned draft vocabulary (~133 / ~100 tok/s with the stock 8-bit setup), 2.6x plain llama.cpp on code, in 31 GB of RAM.
 
 ## Results
 
@@ -15,7 +15,8 @@ Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode spe
 | llama.cpp + the patches in this repo (path B) | 105-111 tok/s | 70-73 tok/s |
 | oMLX, MTP off (MLX oQ8e) | 84 tok/s | 84 tok/s |
 | oMLX, adaptive MTP (path A, 8-bit oQ8e) | 133-139 tok/s | 100-105 tok/s |
-| **oMLX, adaptive MTP, 6-bit requant oQ6w (path A+)** | **136-141 tok/s** | **113-118 tok/s** |
+| oMLX, adaptive MTP, 6-bit requant oQ6w (path A+) | 136-141 tok/s | 113-118 tok/s |
+| **oQ6w + pruned draft vocabulary (path A+)** | **141-144 tok/s** | **114-119 tok/s** |
 | oMLX, adaptive MTP, 4-bit requant (oQ4) | ~153 tok/s | ~122 tok/s |
 
 Two findings explain the gap. MLX decodes this model 37% faster than llama.cpp's Metal backend before any speculation: on Metal, llama.cpp spends about a third of each token in ~1400 dependent GPU steps (with every barrier removed, plain decoding would run at 86 tok/s instead of 57). And oMLX picks the MTP draft depth per sequence from measured acceptance, where llama.cpp drafts a fixed number of tokens: the first draft token is accepted about as often in both (code ~88-93%, prose ~67-73%), but a fixed depth of 4 wastes verification work on prose. Fixed depths of 4 and more were slower in oMLX too.
@@ -49,6 +50,12 @@ Per token, decoding reads ~3.5 GB of weights (linear-attention projections 1.05 
 | 4-bit, plain rounding | 2.0266 (+2.0%) | 5.1744 (+4.4%) | 0.050 / 0.093 | 94.2% / 87.8% |
 
 The 6-bit model's forward pass per draft-and-verify cycle is 13-14% cheaper (code 21.9 -> 19.0 ms). On code part of that is given back because the MTP head, trained against the 8-bit model, is accepted slightly less often (89.0% -> 87.7%), so code gains ~4% end to end and prose ~10-16% (interleaved A/B: 133.0 -> 138.0 code, 100.2 -> 116.7 prose; the 6-bit model's greedy prose answer is a different text, which accounts for part of the prose gain). Resident memory drops from 41 to 31 GB. 4-bit adds another ~6-10% speed but costs 1.4-2.2% perplexity.
+
+### Pruned draft vocabulary (lossless, +7.6% on code)
+
+oMLX drafts with a 3-bit copy of the 248K-row output head and re-scores its top 64 candidates exactly. `patches/omlx-mtp-draft-vocab.patch` lets that coarse head cover only a list of likely tokens (`OMLX_MTP_DRAFT_VOCAB=data/qwen4-draft-vocab.txt OMLX_MTP_DRAFT_VOCAB_N=60000`, 4 bits): 61 MB read per draft step instead of 207 MB. The target model still verifies every draft against the full vocabulary, so outputs are unchanged (checked byte for byte with greedy decoding).
+
+The list matters. A list ranked on code alone made Arabic 9% and Kurdish 14% slower than no pruning: their tokens could never be drafted, acceptance fell to 4-14% and MTP parked itself. `data/qwen4-draft-vocab.txt` (64K ids) is built by `tools/build_draft_vocab.py` from public sources: oMLX's calibration set, the llama.cpp/oMLX/MLX source trees, and 160 samples the model itself wrote (`tools/gen_code_samples.py`: 20 programming languages; `tools/gen_text_samples.py`: Arabic, Iraqi Arabic, Kurdish Sorani/Badini/Kurmanji, Persian, Turkish, English). Interleaved A/B against no pruning: code 131.7 -> 141.7 tok/s, prose, Arabic, Kurdish and Turkish unchanged within noise (prose drafts mostly one token per cycle, so it saves less).
 
 Also turn on `qwen4_ple_ssd_offload` for the model: the 23 GB per-layer n-gram table is then read through mmap instead of being held in memory, which cut resident memory from 65 to 41 GB (8-bit) at a measured cost of 0-1.5% decode speed.
 
