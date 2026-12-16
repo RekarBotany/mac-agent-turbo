@@ -1,0 +1,15 @@
+#!/bin/zsh
+# Claude Code on the local Qwen4 server (llama-server on :11435). Other Claude Code sessions are not affected.
+for v in ${(k)parameters[(I)CLAUDE_CODE_*]} ${(k)parameters[(I)ANTHROPIC_*]}; do unset $v; done
+curl -sf http://127.0.0.1:11435/health >/dev/null || { echo "Qwen server not running on :11435"; exit 1; }
+export ANTHROPIC_BASE_URL=http://127.0.0.1:11435
+export ANTHROPIC_AUTH_TOKEN=local-qwen
+export ANTHROPIC_MODEL=qwen4
+export ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4 ANTHROPIC_DEFAULT_SONNET_MODEL=qwen4 ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4 CLAUDE_CODE_SUBAGENT_MODEL=qwen4
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export API_TIMEOUT_MS=1800000
+export CLAUDE_CODE_EFFORT_LEVEL=high
+# Claude Code puts a per-session hash in the first system block; it would defeat the prefix cache on every new session
+export CLAUDE_CODE_ATTRIBUTION_HEADER=0
+exec claude --model qwen4 "$@"
