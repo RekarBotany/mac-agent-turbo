@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Claude Code on the local Qwen4 server (llama-server on :11435). Other Claude Code sessions are not affected.
+# Claude Code on the local Qwen4 server (oMLX or llama-server on :11435). Other Claude Code sessions are not affected.
 for v in ${(k)parameters[(I)CLAUDE_CODE_*]} ${(k)parameters[(I)ANTHROPIC_*]}; do unset $v; done
 curl -sf http://127.0.0.1:11435/health >/dev/null || { echo "Qwen server not running on :11435"; exit 1; }
 export ANTHROPIC_BASE_URL=http://127.0.0.1:11435

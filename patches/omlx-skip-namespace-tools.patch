@@ -1,0 +1,26 @@
+diff --git a/omlx/api/responses_utils.py b/omlx/api/responses_utils.py
+index 7b0e787..6e2ae94 100644
+--- a/omlx/api/responses_utils.py
++++ b/omlx/api/responses_utils.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ """Conversion utilities for the OpenAI Responses API."""
+ 
++import os
+ import copy
+ import json
+ import logging
+@@ -454,8 +455,13 @@ def convert_responses_tools(
+ 
+     result = []
+     taken = {tool.name for tool in tools if tool.type == "function" and tool.name}
++    # OMLX_SKIP_NAMESPACE_TOOLS=1: drop namespace groups (large MCP tool sets would
++    # otherwise add hundreds of thousands of prompt tokens)
++    skip_namespaces = os.environ.get("OMLX_SKIP_NAMESPACE_TOOLS") == "1"
+     for tool in tools:
+         if tool.type == "namespace" and tool.name:
++            if skip_namespaces:
++                continue
+             for member in getattr(tool, "tools", None) or []:
+                 if isinstance(member, dict):
+                     member = ResponsesTool(**member)

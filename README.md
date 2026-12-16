@@ -1,26 +1,40 @@
 # qwen4-mac-turbo
 
-Qwen4-35B-A3B at ~110 tok/s on a MacBook Pro M3 Max, about 2x plain llama.cpp decoding, with the same output quality.
+The fastest ways we found to run Qwen4-35B-A3B (8-bit) on an Apple Silicon Mac, measured end to end, with the tools, patches and scripts to reproduce them.
 
-This is a set of llama.cpp patches, a small GGUF tool and the benchmark scripts behind it. Everything is lossless: perplexity is unchanged, and greedy outputs match except for floating-point summation order.
-
-> Status: draft, not published. Numbers below were measured on one machine (M3 Max 40-core GPU, 128 GB, macOS 27.2 beta, Q8_0 weights).
+On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~137 tok/s on code and ~102 tok/s on English prose**, 2.5x plain llama.cpp on code, with no loss in quality.
 
 ## Results
 
-Greedy decoding through `llama-server`, 600 tokens of code / ~280 tokens of English prose, Qwen4-35B-A3B Q8_0, measured in one session with 3 interleaved runs each (the Mac had some background load):
+Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode speed only (first to last token), one machine (M3 Max, macOS 27.2 beta), same Qwen4-35B-A3B abliterated weights at ~8.5 bits:
 
-| setup | code | prose |
+| engine and setup | code | prose |
 |---|---|---|
-| llama.cpp master (571cefa), plain decoding | 55.3 tok/s | ~55 tok/s |
-| llama.cpp master, MTP drafting (n=4) + n-gram | 80.9 tok/s | 53.7 tok/s |
-| **this repo** | **104.7 tok/s** (+29%) | **69.6 tok/s** (+30%) |
+| llama.cpp master, plain decoding (Q8_0 GGUF) | 55 tok/s | 55 tok/s |
+| llama.cpp master, MTP drafting n=4 + n-gram | 81 tok/s | 54 tok/s |
+| llama.cpp + the patches in this repo (path B) | 105-111 tok/s | 70-73 tok/s |
+| oMLX, MTP off (MLX oQ8e) | 84 tok/s | 84 tok/s |
+| **oMLX, adaptive MTP (path A)** | **134-139 tok/s** | **100-105 tok/s** |
 
-On an idle machine the same build reaches ~111 tok/s on code and ~73 tok/s on prose.
+Two findings explain the gap. MLX decodes this model 37% faster than llama.cpp's Metal backend before any speculation: on Metal, llama.cpp spends about a third of each token in ~1400 dependent GPU steps (with every barrier removed, plain decoding would run at 86 tok/s instead of 57). And oMLX picks the MTP draft depth per sequence from measured acceptance, where llama.cpp drafts a fixed number of tokens: the first draft token is accepted about as often in both (code ~88-93%, prose ~67-73%), but a fixed depth of 4 wastes verification work on prose. Fixed depths of 4 and more were slower in oMLX too.
 
-Copying/editing existing code (n-gram drafts hit): ~320 tok/s.
+## Path A: oMLX (fastest)
 
-## What changed, and why it helps
+1. Install [oMLX](https://github.com/jundot/omlx) (DMG, Homebrew, or from source with `make install`), version 0.8.5 or newer for Qwen4.
+2. Download the MLX checkpoint with the MTP head, for example `mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp` (or the stock `mlx-community/Qwen4-35B-A3B-oQ8e-mtp`).
+3. Turn on MTP for the model with the default adaptive depth (admin UI, or `PUT /admin/api/models/<id>/settings` with `{"mtp_enabled": true}`). Do not set a fixed depth.
+4. Point Claude Code (`examples/claude-qwen`, it uses the Anthropic API at `/v1/messages`) and Codex (`wire_api = "responses"`) at the server. `examples/com.example.qwen4-omlx.plist` runs it as a launchd service on port 11435.
+
+Two fixes we needed, in `patches/`:
+
+- `omlx-skip-namespace-tools.patch`: Codex sends each MCP server as a "namespace" tool group. With many MCP servers configured, oMLX expanded them into a 311K-token prompt that never finished. With the patch and `OMLX_SKIP_NAMESPACE_TOOLS=1`, the same Codex request is 17K tokens and runs in seconds (llama-server drops these groups the same way).
+- `mlx-0.32.5-shared-event-fallback.patch`: on this machine (macOS 27.2 beta) `MTLDevice newSharedEvent` returns nil, so every MLX program fails with `[Event::Event] Failed to create Metal shared event`. The patch falls back to a plain `MTLEvent` for GPU ordering and keeps the CPU-side value in the event. Only needed if you see that error: build `libmlx.dylib` from the matching MLX tag with the patch (`cmake -B build -DBUILD_SHARED_LIBS=ON -DMLX_BUILD_TESTS=OFF -DMLX_BUILD_EXAMPLES=OFF && cmake --build build --target mlx`) and replace `mlx/lib/libmlx.dylib` in oMLX's Python environment (the exported symbols are identical).
+
+## Path B: llama.cpp
+
+If you need llama.cpp or GGUF, the patches below take Qwen4 from 81 to 105-111 tok/s on code and from 54 to 70-73 tok/s on prose, all lossless. Copying or editing existing code (n-gram drafts hit) runs at ~320 tok/s.
+
+### What changed in llama.cpp, and why it helps
 
 Profiling showed two things: decoding on Metal is limited by the ~1400 dependent GPU steps per token (removing every barrier would give 86 tok/s instead of 57 for plain decoding), and in speculative decoding a quarter of the time went into the MTP draft passes, most of it not model compute.
 
@@ -33,7 +47,7 @@ Profiling showed two things: decoding on Metal is limited by the ~1400 dependent
 
 Tried and rejected (measured): DFlash2 drafter, Q6_K/Q5_K requants, q8 KV cache, indexer top-k reduction, deeper drafts (n=5/6), a grouped MoE kernel, level scheduling of the graph, resource-scoped and serial-encoder barriers, a separate 0.8B draft model.
 
-## Reproduce
+### Reproduce (llama.cpp)
 
 Needs an Apple Silicon Mac with enough memory for the model (the Q8_0 GGUF is ~60 GB with the n-gram table) and Xcode command line tools.
 
@@ -70,7 +84,7 @@ llama.cpp/build/bin/llama-server -m Qwen4-35B-A3B-Q8_0-dh32k.gguf --port 11435 \
 
 **4. Benchmark:** `bench/server_bench.sh <llama-server> <model.gguf> --spec-type draft-mtp,ngram-mod --spec-draft-n-max 4` prints decode tok/s for the code and prose prompts. Compare against upstream llama.cpp with the original GGUF.
 
-## Switches
+### Switches (llama.cpp)
 
 All changes can be turned off at runtime for A/B tests:
 
@@ -93,4 +107,4 @@ All changes can be turned off at runtime for A/B tests:
 
 ## Upstream
 
-Generic parts are being offered to llama.cpp as separate PRs (Metal TOP_K split, tiled SSM_CONV).
+The generic llama.cpp parts are offered upstream one PR at a time: Metal TOP_K split for long rows ([ggml-org/llama.cpp#34938](https://github.com/ggml-org/llama.cpp/pull/34938)), then the tiled SSM_CONV kernel (+4-5% decode on Qwen3.5-style hybrid models).

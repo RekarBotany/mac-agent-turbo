@@ -1,9 +1,10 @@
 """Decode speed of an OpenAI-compatible server on the same prompts as split2.sh.
 
-usage: python3 -I bench_api.py <base_url> <model> [rounds]
+usage: python3 -I bench_api.py <base_url> <model> [rounds]   (BENCH_API_KEY: optional bearer token)
 Streams each answer and times from the first to the last generated token, so prefill is excluded.
 """
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -27,8 +28,10 @@ def run(prompt, max_tokens):
         "stream_options": {"include_usage": True},
         "chat_template_kwargs": {"enable_thinking": False},
     }
-    req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if os.environ.get("BENCH_API_KEY"):
+        headers["Authorization"] = "Bearer " + os.environ["BENCH_API_KEY"]
+    req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(), headers=headers)
     t_first = t_last = None
     n_chunks = 0
     usage = None

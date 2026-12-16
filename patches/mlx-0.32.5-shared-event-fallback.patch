@@ -1,0 +1,168 @@
+diff --git a/mlx/backend/metal/device.cpp b/mlx/backend/metal/device.cpp
+index 100b74a..150c390 100644
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -612,6 +612,13 @@ void CommandEncoder::commit(std::function<void()> completion) {
+             event.cast<EventImpl>().signal(value);
+           }
+         }
++        // Fallback events have no CPU-visible value on the GPU side.
++        for (auto& [event, value] : signal_events) {
++          auto& e = event.cast<EventImpl>();
++          if (!e.shared()) {
++            e.gpu_signaled(value);
++          }
++        }
+       });
+   buffer_->commit();
+   buffer_ = NS::RetainPtr(queue_->commandBufferWithUnretainedReferences());
+diff --git a/mlx/backend/metal/event.cpp b/mlx/backend/metal/event.cpp
+index 38a387c..542d98b 100644
+--- a/mlx/backend/metal/event.cpp
++++ b/mlx/backend/metal/event.cpp
+@@ -11,26 +11,73 @@ namespace mlx::core {
+ 
+ namespace metal {
+ 
++namespace {
++
++// One queue for all fallback events, to signal them from the CPU.
++MTL::CommandQueue* fallback_queue(MTL::Device* d) {
++  static MTL::CommandQueue* queue = d->newCommandQueue();
++  return queue;
++}
++
++} // namespace
++
+ EventImpl::EventImpl(Device& d) {
+   auto p = new_scoped_memory_pool();
+-  mtl_event_ = NS::TransferPtr(d.mtl_device()->newSharedEvent());
+-  if (!mtl_event_) {
+-    throw std::runtime_error(
+-        "[Event::Event] Failed to create Metal shared event.");
++  shared_event_ = NS::TransferPtr(d.mtl_device()->newSharedEvent());
++  if (!shared_event_) {
++    // Some systems return no shared events. A plain event still orders GPU
++    // work, and the CPU side is tracked here.
++    event_ = NS::TransferPtr(d.mtl_device()->newEvent());
++    queue_ = fallback_queue(d.mtl_device());
++    if (!event_ || !queue_) {
++      throw std::runtime_error(
++          "[Event::Event] Failed to create Metal shared event.");
++    }
+   }
+ }
+ 
+ EventImpl::~EventImpl() {
+   auto p = new_scoped_memory_pool();
+-  mtl_event_.reset();
++  shared_event_.reset();
++  event_.reset();
+ }
+ 
+ void EventImpl::wait(uint64_t value) {
+-  mtl_event_->waitUntilSignaledValue(value, -1); // never times out
++  if (shared_event_) {
++    shared_event_->waitUntilSignaledValue(value, -1); // never times out
++    return;
++  }
++  std::unique_lock lk(mtx_);
++  cv_.wait(lk, [&] { return cpu_value_ >= value; });
+ }
+ 
+ void EventImpl::signal(uint64_t value) {
+-  mtl_event_->setSignaledValue(value);
++  if (shared_event_) {
++    shared_event_->setSignaledValue(value);
++    return;
++  }
++  gpu_signaled(value);
++  // GPU work can wait on this value, so signal the GPU event too.
++  auto p = new_scoped_memory_pool();
++  auto cbuf = queue_->commandBuffer();
++  cbuf->encodeSignalEvent(event_.get(), value);
++  cbuf->commit();
++}
++
++void EventImpl::gpu_signaled(uint64_t value) {
++  {
++    std::lock_guard lk(mtx_);
++    cpu_value_ = std::max(cpu_value_, value);
++  }
++  cv_.notify_all();
++}
++
++uint64_t EventImpl::signaled_value() {
++  if (shared_event_) {
++    return shared_event_->signaledValue();
++  }
++  std::lock_guard lk(mtx_);
++  return cpu_value_;
+ }
+ 
+ } // namespace metal
+@@ -72,8 +119,7 @@ void Event::signal(Stream stream) {
+ }
+ 
+ bool Event::is_signaled() const {
+-  auto* mtl_event = cast<metal::EventImpl>().mtl_event();
+-  return mtl_event->signaledValue() >= value();
++  return cast<metal::EventImpl>().signaled_value() >= value();
+ }
+ 
+ std::atomic<Error*>& Event::error() {
+diff --git a/mlx/backend/metal/event.h b/mlx/backend/metal/event.h
+index d1e43fa..b91c18a 100644
+--- a/mlx/backend/metal/event.h
++++ b/mlx/backend/metal/event.h
+@@ -3,6 +3,9 @@
+ #include "mlx/backend/metal/device.h"
+ #include "mlx/event.h"
+ 
++#include <condition_variable>
++#include <mutex>
++
+ namespace mlx::core::metal {
+ 
+ class EventImpl {
+@@ -13,19 +16,37 @@ class EventImpl {
+   void wait(uint64_t value);
+   void signal(uint64_t value);
+ 
++  // Fallback event only: the GPU reached the signal of value.
++  void gpu_signaled(uint64_t value);
++
++  uint64_t signaled_value();
++
++  bool shared() const {
++    return shared_event_.get() != nullptr;
++  }
++
+   auto& error() {
+     return error_;
+   }
+ 
+-  auto* mtl_event() const {
+-    return mtl_event_.get();
++  MTL::Event* mtl_event() const {
++    return shared_event_.get() ? static_cast<MTL::Event*>(shared_event_.get())
++                         : event_.get();
+   }
+ 
+  private:
+   // All streams outlive events so pointers would be always valid.
+   std::atomic<Error*> error_;
+ 
+-  NS::SharedPtr<MTL::SharedEvent> mtl_event_;
++  NS::SharedPtr<MTL::SharedEvent> shared_event_;
++
++  // Fallback when the system gives no shared events: a GPU-only event, and the
++  // signaled value kept on the CPU.
++  NS::SharedPtr<MTL::Event> event_;
++  MTL::CommandQueue* queue_{nullptr};
++  std::mutex mtx_;
++  std::condition_variable cv_;
++  uint64_t cpu_value_{0};
+ };
+ 
+ } // namespace mlx::core::metal
