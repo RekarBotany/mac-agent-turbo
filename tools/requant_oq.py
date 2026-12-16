@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-# Run with the oMLX venv python (needs omlx + mlx). Example:
-#   python tools/requant_oq.py SRC_oQ8e DST 6 imatrix.pkl
+# Run with the oMLX venv python (needs omlx + mlx). Examples:
+#   python tools/requant_oq.py SRC_oQ8e DST 6 imatrix.pkl                    # oQ6 plan
+#   EXPERT_BITS=4 EXPERT_DOWN_BITS=6 python tools/requant_oq.py SRC DST 6 imatrix.pkl   # the speed sweet spot (oQ6e4d6)
+#   RULES='[["hyper_connection",6,64]]' ...   # extra per-tensor rules, first match wins
 """Requantize an MLX oQ8e checkpoint to an oQ-style lower level (imatrix-weighted if an imatrix is given, else round-to-nearest).
-usage: requant_oq.py SRC DST LEVEL [IMATRIX.pkl]   (LEVEL 6 or 4; bit plan from omlx.oq.universal_quant_predicate)"""
+usage: requant_oq.py SRC DST LEVEL [IMATRIX.pkl]   (bit plan from omlx.oq.universal_quant_predicate, overridable)"""
 import json, os, shutil, struct, sys, time
 import mlx.core as mx
 from omlx.oq import universal_quant_predicate
@@ -17,6 +19,13 @@ def target(p, shape):
     if 'ple_embedding' in p or 'vision' in p or p.startswith('mtp'): return None
     m = type('M', (), {'weight': type('W', (), {'shape': shape})(), 'shape': shape})()
     r = universal_quant_predicate(p.replace('language_model.', '', 1), m, cfg, oq_level=lvl)
+    # RULES='[["substring", bits, group], ...]': first match wins, before the oQ plan
+    for sub, b, g in json.loads(os.environ.get('RULES', '[]')):
+        if sub in p: return (int(b), int(g))
+    eb = os.environ.get('EXPERT_BITS')
+    db = os.environ.get('EXPERT_DOWN_BITS')
+    if db and '.switch_mlp.down_proj' in p: return (int(db), 128)
+    if eb and '.switch_mlp.' in p: return (int(eb), int(os.environ.get('EXPERT_GROUP', '128')))
     if r is True: return (lvl, 128)
     if isinstance(r, dict): return (r['bits'], r['group_size'])
     return None

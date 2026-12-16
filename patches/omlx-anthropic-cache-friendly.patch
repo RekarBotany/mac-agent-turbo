@@ -1,0 +1,185 @@
+diff --git a/omlx/api/anthropic_utils.py b/omlx/api/anthropic_utils.py
+index 230dd9d..96d606f 100644
+--- a/omlx/api/anthropic_utils.py
++++ b/omlx/api/anthropic_utils.py
+@@ -7,9 +7,11 @@ Handles conversion between Anthropic API format and internal oMLX format.
+ 
+ import base64
+ import json
++import os
+ import logging
++import re
+ import uuid
+-from typing import Any
++from typing import Any, Optional
+ 
+ from .anthropic_models import (
+     AnthropicMessage,
+@@ -748,6 +750,8 @@ def _normalize_in_messages_system(
+     """
+     if not consolidate_system_messages:
+         base = _extract_system_text(request.system) if request.system else ""
++        if os.environ.get("OMLX_ANTHROPIC_CACHE_FRIENDLY") == "1" and base:
++            return _cache_friendly_layout(base, list(request.messages))
+         return base, list(request.messages)
+ 
+     extracted_parts: list[str] = []
+@@ -776,9 +780,158 @@ def _normalize_in_messages_system(
+         system_text = "\n\n".join(p for p in (base, extra) if p)
+     else:
+         system_text = base
++    if os.environ.get("OMLX_ANTHROPIC_CACHE_FRIENDLY") == "1" and system_text:
++        system_text, filtered_messages = _move_session_sections_to_user(
++            system_text, filtered_messages
++        )
+     return system_text, filtered_messages
+ 
+ 
++# Sections of Claude Code's system text that change per session (working
++# directory, per-project memory path, git status). Left in place they make the
++# whole system prompt and tool block after them unique to one session, so a new
++# session re-prefills ~10K tokens. Moved to the start of the first user message,
++# the system prompt is identical across sessions and its cached prefix is reused.
++_SESSION_HEADINGS = ("# Environment", "# Memory")
++# Paragraphs that describe MCP connection state at request time; which servers
++# have connected (and so these lists) varies from one session start to the next.
++_SESSION_PARAGRAPHS = (
++    "The following deferred tools are now available",
++    "The following MCP servers require authentication",
++    "This session is non-interactive, so Claude cannot run the OAuth",
++    "The following MCP servers are configured but failed to connect",
++    "Treat this as a connection failure",
++    "The following MCP servers are still connecting",
++    "If the user's request might be served by one of these servers",
++    "The following MCP servers are connected, but listing their tools failed",
++    "Treat this as a failure to load their tools",
++)
++_NAME_LINE = re.compile(r"^[A-Za-z0-9_.:\-]+$")
++
++
++def _split_session_sections(text: str) -> tuple[str, str]:
++    # Sections start at top-level headings (or a gitStatus: line) outside code fences.
++    sections: list[list[str]] = [[]]
++    in_fence = False
++    for line in text.split("\n"):
++        if line.lstrip().startswith("```"):
++            in_fence = not in_fence
++        if not in_fence and (line.startswith("# ") or line.startswith("gitStatus:")):
++            sections.append([line])
++        else:
++            sections[-1].append(line)
++    static: list[str] = []
++    session: list[str] = []
++    for sec in sections:
++        head = sec[0].strip() if sec else ""
++        if head in ("# Memory", "# MCP Server Instructions") or head.startswith("gitStatus:"):
++            session.extend(sec)
++        elif head == "# Environment" and any("working directory:" in l for l in sec):
++            # the per-session part is the heading and its bullet list, up to the first blank line
++            cut = next((i for i, l in enumerate(sec) if i > 0 and not l.strip()), len(sec))
++            session.extend(sec[:cut])
++            static.extend(sec[cut:])
++        else:
++            static.extend(sec)
++    # Move MCP connection-state paragraphs (blank-line separated, outside fences).
++    kept: list[str] = []
++    para: list[str] = []
++    in_fence = False
++    for line in static + [""]:
++        if line.lstrip().startswith("```"):
++            in_fence = not in_fence
++        para.append(line)
++        if not line.strip() and not in_fence:
++            first = next((l.strip() for l in para if l.strip()), "")
++            (session if first.startswith(_SESSION_PARAGRAPHS) else kept).extend(para)
++            para = []
++    kept.extend(para)
++    static = kept[:-1] if kept and kept[-1] == "" else kept
++    # Sort runs of bare names (the deferred-tool list arrives in a different order
++    # each session); a list of names means the same in any order.
++    out: list[str] = []
++    run: list[str] = []
++    for line in static + [None]:
++        if line is not None and _NAME_LINE.match(line):
++            run.append(line)
++            continue
++        out.extend(sorted(run) if len(run) >= 5 else run)
++        run = []
++        if line is not None:
++            out.append(line)
++    return "\n".join(out).strip("\n"), "\n".join(session).strip("\n")
++
++
++def _message_text(msg: AnthropicMessage) -> Optional[str]:
++    if isinstance(msg.content, str):
++        return msg.content
++    parts = []
++    for block in msg.content:
++        d = _content_block_to_dict(block)
++        if d is None or d.get("type") != "text":
++            return None
++        parts.append(d.get("text", ""))
++    return "\n".join(parts)
++
++
++def _cache_friendly_layout(
++    base: str, messages: list[AnthropicMessage]
++) -> tuple[str, list[AnthropicMessage]]:
++    """Order Claude Code's opening context so the cross-session part comes first.
++
++    Session-specific sections of the system prompt and of system messages sent
++    before the first assistant turn go to the start of the first user message;
++    those system messages themselves move ahead of the first user message.
++    """
++    first_assistant = next(
++        (i for i, m in enumerate(messages) if m.role == "assistant"), len(messages)
++    )
++    static_base, session_parts = _split_session_sections(base)
++    session = [session_parts] if session_parts else []
++    lead_system: list[AnthropicMessage] = []
++    rest: list[AnthropicMessage] = []
++    for i, msg in enumerate(messages):
++        text = _message_text(msg) if msg.role == "system" and i < first_assistant else None
++        if text is None:
++            rest.append(msg)
++            continue
++        static, sess = _split_session_sections(text)
++        if sess:
++            session.append(sess)
++        if static:
++            lead_system.append(msg.model_copy(update={"content": static}))
++    first_user = next((i for i, m in enumerate(rest) if m.role == "user"), None)
++    if first_user is None:
++        return base, messages
++    if session:
++        note = "<system-reminder>\n" + "\n\n".join(session) + "\n</system-reminder>\n\n"
++        msg = rest[first_user]
++        if isinstance(msg.content, str):
++            content: Any = note + msg.content
++        else:
++            content = [ContentBlockText(type="text", text=note)] + list(msg.content)
++        rest[first_user] = msg.model_copy(update={"content": content})
++    return static_base, rest[:first_user] + lead_system + rest[first_user:]
++
++
++def _move_session_sections_to_user(
++    system_text: str, messages: list[AnthropicMessage]
++) -> tuple[str, list[AnthropicMessage]]:
++    static, session = _split_session_sections(system_text)
++    first_user = next((i for i, m in enumerate(messages) if m.role == "user"), None)
++    if not session or first_user is None:
++        return static if first_user is not None or not session else system_text, messages
++    note = f"<system-reminder>\n{session}\n</system-reminder>\n\n"
++    msg = messages[first_user]
++    if isinstance(msg.content, str):
++        new_content: Any = note + msg.content
++    else:
++        new_content = [ContentBlockText(type="text", text=note)] + list(msg.content)
++    messages = list(messages)
++    messages[first_user] = msg.model_copy(update={"content": new_content})
++    return static, messages
++
++
+ def truncate_tool_result(
+     text: str,
+     max_tokens: int,
