@@ -1,8 +1,8 @@
 # qwen4-mac-turbo
 
-The fastest ways we found to run Qwen4-35B-A3B (8-bit) on an Apple Silicon Mac, measured end to end, with the tools, patches and scripts to reproduce them.
+The fastest ways we found to run Qwen4-35B-A3B on an Apple Silicon Mac, measured end to end, with the tools, patches and scripts to reproduce them.
 
-On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~137 tok/s on code and ~102 tok/s on English prose**, 2.5x plain llama.cpp on code, with no loss in quality.
+On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~139 tok/s on code and ~116 tok/s on English prose** with a 6-bit build whose perplexity matches the 8-bit model (~133 / ~100 tok/s with the 8-bit model itself), 2.5x plain llama.cpp on code, in 31 GB of RAM.
 
 ## Results
 
@@ -14,7 +14,9 @@ Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode spe
 | llama.cpp master, MTP drafting n=4 + n-gram | 81 tok/s | 54 tok/s |
 | llama.cpp + the patches in this repo (path B) | 105-111 tok/s | 70-73 tok/s |
 | oMLX, MTP off (MLX oQ8e) | 84 tok/s | 84 tok/s |
-| **oMLX, adaptive MTP (path A)** | **134-139 tok/s** | **100-105 tok/s** |
+| oMLX, adaptive MTP (path A, 8-bit oQ8e) | 133-139 tok/s | 100-105 tok/s |
+| **oMLX, adaptive MTP, 6-bit requant oQ6w (path A+)** | **136-141 tok/s** | **113-118 tok/s** |
+| oMLX, adaptive MTP, 4-bit requant (oQ4) | ~153 tok/s | ~122 tok/s |
 
 Two findings explain the gap. MLX decodes this model 37% faster than llama.cpp's Metal backend before any speculation: on Metal, llama.cpp spends about a third of each token in ~1400 dependent GPU steps (with every barrier removed, plain decoding would run at 86 tok/s instead of 57). And oMLX picks the MTP draft depth per sequence from measured acceptance, where llama.cpp drafts a fixed number of tokens: the first draft token is accepted about as often in both (code ~88-93%, prose ~67-73%), but a fixed depth of 4 wastes verification work on prose. Fixed depths of 4 and more were slower in oMLX too.
 
@@ -29,6 +31,26 @@ Two fixes we needed, in `patches/`:
 
 - `omlx-skip-namespace-tools.patch`: Codex sends each MCP server as a "namespace" tool group. With many MCP servers configured, oMLX expanded them into a 311K-token prompt that never finished. With the patch and `OMLX_SKIP_NAMESPACE_TOOLS=1`, the same Codex request is 17K tokens and runs in seconds (llama-server drops these groups the same way).
 - `mlx-0.32.5-shared-event-fallback.patch`: on this machine (macOS 27.2 beta) `MTLDevice newSharedEvent` returns nil, so every MLX program fails with `[Event::Event] Failed to create Metal shared event`. The patch falls back to a plain `MTLEvent` for GPU ordering and keeps the CPU-side value in the event. Only needed if you see that error: build `libmlx.dylib` from the matching MLX tag with the patch (`cmake -B build -DBUILD_SHARED_LIBS=ON -DMLX_BUILD_TESTS=OFF -DMLX_BUILD_EXAMPLES=OFF && cmake --build build --target mlx`) and replace `mlx/lib/libmlx.dylib` in oMLX's Python environment (the exported symbols are identical).
+
+## Path A+: 6-bit, same perplexity, faster and smaller
+
+Per token, decoding reads ~3.5 GB of weights (linear-attention projections 1.05 GB, the 8 active experts 1.1 GB, output head 0.52 GB, hyper-connections 0.36 GB, attention 0.3 GB), and MLX runs at ~75-90% of the M3 Max's memory bandwidth. The remaining lever is fewer bytes. No 6-bit build of the abliterated model was published, so we made one from the 8-bit checkpoint:
+
+1. `tools/collect_imatrix.py` runs oMLX's built-in calibration set (code, multilingual, reasoning) through the 8-bit model and records per-channel activation importance (6.5 min).
+2. `tools/requant_oq.py SRC DST 6 imatrix.pkl` applies oMLX's own oQ6 bit plan (`universal_quant_predicate`: experts, linear attention and output head at 6 bits, hyper-connections and shared expert kept at 8) and quantizes each tensor with oMLX's imatrix-weighted clipping search. The n-gram table and MTP head are left as they are; their shards are hard-linked, so the new model costs ~30 GB of extra disk. Takes ~4 min.
+3. `tools/kl_eval.py` compares next-token distributions with the 8-bit model on 8,192 tokens (4K of Python, 4K of English Markdown):
+
+| model | perplexity code | perplexity prose | KL code / prose | top-1 agreement code / prose |
+|---|---|---|---|---|
+| 8-bit oQ8e (reference) | 1.9861 | 4.9573 | - | - |
+| **6-bit oQ6w** | **1.9826** | **4.9518** | 0.012 / 0.025 | 97.2% / 93.5% |
+| 6-bit, plain rounding | 1.9877 | 4.9546 | 0.014 / 0.027 | 96.7% / 93.2% |
+| 4-bit oQ4w | 2.0133 (+1.4%) | 5.0676 (+2.2%) | 0.047 / 0.077 | 94.4% / 88.1% |
+| 4-bit, plain rounding | 2.0266 (+2.0%) | 5.1744 (+4.4%) | 0.050 / 0.093 | 94.2% / 87.8% |
+
+The 6-bit model's forward pass per draft-and-verify cycle is 13-14% cheaper (code 21.9 -> 19.0 ms). On code part of that is given back because the MTP head, trained against the 8-bit model, is accepted slightly less often (89.0% -> 87.7%), so code gains ~4% end to end and prose ~10-16% (interleaved A/B: 133.0 -> 138.0 code, 100.2 -> 116.7 prose; the 6-bit model's greedy prose answer is a different text, which accounts for part of the prose gain). Resident memory drops from 41 to 31 GB. 4-bit adds another ~6-10% speed but costs 1.4-2.2% perplexity.
+
+Also turn on `qwen4_ple_ssd_offload` for the model: the 23 GB per-layer n-gram table is then read through mmap instead of being held in memory, which cut resident memory from 65 to 41 GB (8-bit) at a measured cost of 0-1.5% decode speed.
 
 ## Path B: llama.cpp
 

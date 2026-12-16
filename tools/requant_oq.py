@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# Run with the oMLX venv python (needs omlx + mlx). Example:
+#   python tools/requant_oq.py SRC_oQ8e DST 6 imatrix.pkl
+"""Requantize an MLX oQ8e checkpoint to an oQ-style lower level (imatrix-weighted if an imatrix is given, else round-to-nearest).
+usage: requant_oq.py SRC DST LEVEL [IMATRIX.pkl]   (LEVEL 6 or 4; bit plan from omlx.oq.universal_quant_predicate)"""
+import json, os, shutil, struct, sys, time
+import mlx.core as mx
+from omlx.oq import universal_quant_predicate
+src, dst, lvl = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.makedirs(dst, exist_ok=True)
+cfg = json.load(open(f'{src}/config.json'))
+q = cfg['quantization']; base = (q['bits'], q['group_size'])
+idx = json.load(open(f'{src}/model.safetensors.index.json'))
+def cur_spec(p):
+    o = q.get(p); return (o['bits'], o['group_size']) if isinstance(o, dict) else base
+def target(p, shape):
+    if 'ple_embedding' in p or 'vision' in p or p.startswith('mtp'): return None
+    m = type('M', (), {'weight': type('W', (), {'shape': shape})(), 'shape': shape})()
+    r = universal_quant_predicate(p.replace('language_model.', '', 1), m, cfg, oq_level=lvl)
+    if r is True: return (lvl, 128)
+    if isinstance(r, dict): return (r['bits'], r['group_size'])
+    return None
+imat = None
+if len(sys.argv) > 4:
+    import pickle, types
+    from omlx.oq import _lookup_imatrix_importance, _quantize_chunked
+    imat = types.SimpleNamespace(entries=pickle.load(open(sys.argv[4], 'rb')))
+nweighted = 0
+overrides = {}; t0 = time.time(); total = 0
+for f in sorted(set(idx['weight_map'].values())):
+    sp, dp = f'{src}/{f}', f'{dst}/{f}'
+    with open(sp, 'rb') as fh:
+        n = struct.unpack('<Q', fh.read(8))[0]; hdr = json.loads(fh.read(n))
+    plan = {}
+    for k, v in hdr.items():
+        if k.endswith('.scales'):
+            p = k[:-7]; t = target(p, v['shape']); c = cur_spec(p)
+            if t and t != c: plan[p] = (c, t)
+    if not plan:
+        if os.path.exists(dp): os.remove(dp)
+        os.link(sp, dp); total += os.path.getsize(sp); print(f'{f}: linked', flush=True); continue
+    w = mx.load(sp); out = {}
+    for k, a in w.items():
+        p = k.rsplit('.', 1)[0]
+        if p in plan and k.endswith('.weight'):
+            (cb, cg), (tb, tg) = plan[p]
+            full = mx.dequantize(a, w[p + '.scales'], w[p + '.biases'], group_size=cg, bits=cb)
+            imp = _lookup_imatrix_importance(imat, k, tuple(full.shape), config=cfg, strict=False, report=None) if imat else None
+            if imp is not None:
+                nw, ns, nb = _quantize_chunked(full, tg, tb, 'affine', imp); nweighted += 1
+            else:
+                nw, ns, nb = mx.quantize(full, group_size=tg, bits=tb)
+            out[k], out[p + '.scales'], out[p + '.biases'] = nw, ns, nb
+            mx.eval(nw, ns, nb)
+            overrides[p] = {'group_size': tg, 'bits': tb, 'mode': 'affine'}
+        elif p in plan and (k.endswith('.scales') or k.endswith('.biases')):
+            continue
+        else:
+            out[k] = a
+    mx.save_safetensors(dp, out, metadata={'format': 'mlx'}); total += os.path.getsize(dp)
+    print(f'{f}: {len(plan)} tensors requantized, {time.time()-t0:.0f}s', flush=True)
+    del w, out; mx.clear_cache()
+for p, o in overrides.items(): q[p] = o
+cfg['quantization'] = q; cfg['quantization_config'] = q
+json.dump(cfg, open(f'{dst}/config.json', 'w'), indent=2)
+idx.setdefault('metadata', {})['total_size'] = total
+json.dump(idx, open(f'{dst}/model.safetensors.index.json', 'w'), indent=2)
+for f in os.listdir(src):
+    if f.endswith('.safetensors') or f in ('config.json', 'model.safetensors.index.json', '.cache', 'oq_imatrix_report.json'): continue
+    s = f'{src}/{f}'
+    if os.path.isfile(s): shutil.copy2(s, f'{dst}/{f}')
+print(f'imatrix-weighted: {nweighted}')
+print(f'done: {len(overrides)} overrides, {total/1e9:.1f} GB, {time.time()-t0:.0f}s')
