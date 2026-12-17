@@ -159,6 +159,19 @@ The 8-bit model has no lossless speed-up left on this chip: re-sweeping the veri
 
 Huihui's abliterated checkpoint also changes the MTP head (dequantized weights differ from stock by 0.9-1.75%, against ~0.1% quantization noise on untouched layers), and keeps it consistent with the edited backbone: on the 12-prompt mix the stock and abliterated oQ8e models accept the same share of drafts (tokens per cycle 2.34 vs 2.32; first draft position 73.6% vs 74.7%) at the same speed. Re-training the MTP head on the abliterated backbone would not buy anything.
 
+### Parallel requests
+
+Several agents or subagents at once share the GPU. Distinct code prompts, 400 tokens each, `qwen4` (6-bit):
+
+| concurrent streams | total | per stream |
+|---|---|---|
+| 1 | 135 tok/s | 135 tok/s |
+| 2 | 158 tok/s | 79 tok/s |
+| 4 | 184 tok/s | 48 tok/s |
+| 8 | 213 tok/s | 28 tok/s |
+
+oMLX keeps MTP on for two streams and parks it from four up (its controller measured plain batched decoding faster there: verifying drafts for several sequences multiplies the expert rows each step reads). A single agent gets the full speed; parallel subagents trade per-stream speed for ~1.2-1.6x total throughput.
+
 ### Upstream oMLX moves fast
 
 The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it took the patches unchanged and made long-context decode faster on the same 6-bit model (upstream's new Qwen4 QSA verify path), plus a Qwen tool-calling fix for agents:
