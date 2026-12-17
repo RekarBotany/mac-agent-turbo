@@ -130,6 +130,16 @@ All three builds are served side by side (oMLX `model_alias`). The default is th
 | **`qwen4` (oQ6w, default)** | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
 | `qwen4-q8` (oQ8e) | 115.1 | 83.3 | 80.5 | reference |
 
+HumanEval (all 164 problems, greedy, thinking off, oMLX's own prompt, extraction and grading in `omlx/eval/humaneval.py`) agrees with the perplexity numbers:
+
+| alias | HumanEval pass@1 |
+|---|---|
+| `qwen4` (6-bit oQ6w) | 153/164 = 93.3% |
+| `qwen4-q8` (8-bit oQ8e) | 151/164 = 92.1% |
+| `qwen4-fast` (4/6/8) | 150/164 = 91.5% |
+
+Ten problems fail on all three; the builds disagree on only six, in both directions, so the spread is noise rather than a quality ranking.
+
 The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, the 6-bit default gives the same perplexity at ~12-18% more tokens per second.
 
 ### Abliteration does not cost MTP acceptance
