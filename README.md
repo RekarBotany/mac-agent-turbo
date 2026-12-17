@@ -1,8 +1,19 @@
 # qwen4-mac-turbo
 
-The fastest ways we found to run Qwen4-35B-A3B on an Apple Silicon Mac, measured end to end, with the tools, patches and scripts to reproduce them.
+Run Qwen4-35B-A3B on an Apple Silicon Mac at Claude-Code-usable speed: one installer, measured end to end, every patch and tool included.
 
-On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~150 tok/s on code and ~115 tok/s on English prose** (12-prompt mix: 144 / 110 / 103 tok/s for code / prose / Arabic-Kurdish-French), 2.7x plain llama.cpp on code, in 25 GB of RAM. A new Claude Code session answers its first request in ~2 s instead of 8-15 s.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/speed-dark.png">
+  <img alt="Decode speed on code: llama.cpp plain 55, with MTP 81, with this repo's patches 108, oMLX 8-bit with adaptive MTP 136, plus 6-bit and pruned draft vocabulary 143, plus 4-bit expert gate/up 150 tokens per second" src="bench/speed-light.png">
+</picture>
+
+| on a MacBook Pro M3 Max (40-core GPU, 128 GB) | |
+|---|---|
+| decode speed | **~140-150 tok/s** on code, **~110-115** on English prose, ~100+ on Arabic/Kurdish/French (2.7x plain llama.cpp on code) |
+| quality | 6-bit default matches 8-bit: perplexity within 0.2%, HumanEval 93.3% vs 92.1% |
+| memory | 31 GB resident for the 6-bit default (25 GB for the 4/6/8 build) |
+| Claude Code | new session answers in ~2 s instead of 8-15 s; Claude Code, Codex and Goose all solve the agent test set |
+| setup | `./install.sh` |
 
 ## Quick start
 
