@@ -27,6 +27,8 @@ VARIANTS=q6,fast,q8 ./install.sh      # also the 4/6/8 speed build and the 8-bit
 
 `install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the 6-bit model from it, runs the server as a launchd service on `127.0.0.1:11435` with MTP and the pruned draft vocabulary on, and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint) and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
 
+If something fails, `./doctor.sh` checks the Mac, the oMLX checkout and patches, MLX, the server and the launchers, and prints a report to paste into an issue.
+
 Then use it from any of these (all against the same local server):
 
 | tool | command |
