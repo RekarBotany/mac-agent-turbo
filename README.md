@@ -4,6 +4,40 @@ The fastest ways we found to run Qwen4-35B-A3B on an Apple Silicon Mac, measured
 
 On a MacBook Pro M3 Max (40-core GPU, 128 GB): **~150 tok/s on code and ~115 tok/s on English prose** (12-prompt mix: 144 / 110 / 103 tok/s for code / prose / Arabic-Kurdish-French), 2.7x plain llama.cpp on code, in 25 GB of RAM. A new Claude Code session answers its first request in ~2 s instead of 8-15 s.
 
+## Quick start
+
+On an Apple Silicon Mac with 64 GB or more (128 GB recommended), Python 3.13 and Xcode:
+
+```sh
+git clone https://github.com/RekarBotany/qwen4-mac-turbo && cd qwen4-mac-turbo
+./install.sh                          # 6-bit default model
+VARIANTS=q6,fast,q8 ./install.sh      # also the 4/6/8 speed build and the 8-bit source
+```
+
+`install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the 6-bit model from it, runs the server as a launchd service on `127.0.0.1:11435` with MTP and the pruned draft vocabulary on, and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint) and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
+
+Then use it from any of these (all against the same local server):
+
+| tool | command |
+|---|---|
+| Claude Code | `claude-qwen` |
+| Codex | `codex --profile qwen` |
+| Goose Desktop | pick "Local Qwen4 (oMLX)" in Settings > Models |
+| Browser chat | `http://127.0.0.1:11435/admin/chat` (admin key `local-qwen`) |
+| Any OpenAI / Anthropic client | base URL `http://127.0.0.1:11435/v1` (Anthropic: without `/v1`), model `qwen4` |
+
+### Which agent works best on local Qwen4
+
+Five small but real tasks (fix four bugs across two files, implement a spec from 17 tests, rename a function across a package, write a log-summary script, fix a JavaScript bug), each run once per agent with no human input, judged by the original tests (restored before judging so an agent cannot pass by editing them). Same server, same `qwen4` model, GPU otherwise idle:
+
+| agent | cart | spec | rename | log script | JS | total | passed |
+|---|---|---|---|---|---|---|---|
+| **Goose 1.63 (`goose run`)** | 11 s | 15 s | 4 s | 11 s | 7 s | **48 s** | 5/5 |
+| Codex 0.177 (`codex exec --profile qwen`) | 23 s | 29 s | 12 s | 19 s | 25 s | 108 s | 5/5 |
+| Claude Code 2.1 (`claude-qwen -p`) | 24 s | 35 s | 23 s | 21 s | 13 s | 116 s | 5/5 |
+
+All three solve all five; Goose is ~2.3x faster because its system prompt and tool set are much smaller than Claude Code's and Codex's (~20K tokens of instructions per session), so each turn prefills and generates less. For bigger tasks the richer harnesses (planning, subagents, checkpoints) may matter more than per-turn speed; these tasks do not test that.
+
 ## Results
 
 Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode speed only (first to last token), one machine (M3 Max, macOS 27.2 beta), same Qwen4-35B-A3B abliterated weights at ~8.5 bits:

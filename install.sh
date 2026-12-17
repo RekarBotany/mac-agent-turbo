@@ -1,0 +1,296 @@
+#!/bin/bash
+# qwen4-mac-turbo installer: Qwen4-35B-A3B (abliterated) on an Apple Silicon Mac through a patched oMLX,
+# with the 6-bit build as the default model, a launchd service, and launchers for Claude Code, Codex and Goose.
+#
+#   ./install.sh                         # everything, defaults below
+#   VARIANTS=q6,fast,q8 ./install.sh     # also build the 4/6/8 mix and serve the 8-bit source
+#   MODEL_SRC=/path/to/oQ8e ./install.sh # reuse an already downloaded 8-bit checkpoint
+#
+# Re-running is safe: finished steps are skipped.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")" && pwd)"
+PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"       # oMLX source, venv and build files
+MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
+PORT="${PORT:-11435}"
+API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
+VARIANTS="${VARIANTS:-q6}"                       # q6 (default model), fast (4/6/8 mix), q8 (8-bit source)
+MODEL_SRC="${MODEL_SRC:-}"
+NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
+LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
+
+OMLX_GIT="https://github.com/jundot/omlx.git"
+OMLX_REF="cfb5c5360478c38acea937ab70a4615d2a38f126"   # the commit these patches were made and measured on
+HF_REPO="mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
+SRC_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
+Q6_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6w-mtp"
+FAST_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6e4d6-mtp"
+
+OMLX="$PREFIX/omlx"
+PY="$OMLX/.venv/bin/python"
+BASE="http://127.0.0.1:$PORT"
+
+say() { printf '\n==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+has_variant() { [[ ",$VARIANTS," == *",$1,"* ]]; }
+
+check_system() {
+  say "Checking the Mac"
+  [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die "needs an Apple Silicon Mac"
+  local mem_gb; mem_gb=$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))
+  (( mem_gb >= 64 )) || die "needs at least 64 GB of memory (this Mac has $mem_gb GB)"
+  command -v git >/dev/null || die "git is missing (xcode-select --install)"
+  PYTHON313="$(command -v python3.13 || true)"
+  [[ -n "$PYTHON313" ]] || PYTHON313="$(brew --prefix python@3.13 2>/dev/null)/bin/python3.13"
+  [[ -x "$PYTHON313" ]] || die "python3.13 is missing (brew install python@3.13)"
+  local free_gb; free_gb=$(df -g "$HOME" | awk 'NR==2 {print $4}')
+  (( free_gb >= 120 )) || echo "warning: only $free_gb GB free; the 8-bit download plus a 6-bit build needs ~100 GB"
+  echo "$(sysctl -n machdep.cpu.brand_string), $mem_gb GB, macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+}
+
+install_omlx() {
+  say "Installing oMLX at $OMLX_REF"
+  mkdir -p "$PREFIX"
+  [[ -d "$OMLX/.git" ]] || git clone --quiet "$OMLX_GIT" "$OMLX"
+  git -C "$OMLX" fetch --quiet origin "$OMLX_REF" 2>/dev/null || true
+  if [[ "$(git -C "$OMLX" rev-parse HEAD)" != "$OMLX_REF" ]]; then
+    git -C "$OMLX" diff --quiet || die "$OMLX has local changes and is not at $OMLX_REF; move it away or set PREFIX"
+    git -C "$OMLX" checkout --quiet "$OMLX_REF"
+  fi
+  [[ -x "$PY" ]] || "$PYTHON313" -m venv "$OMLX/.venv"
+  if ! "$PY" -c "import omlx" 2>/dev/null; then
+    "$PY" -m pip install --quiet --upgrade pip
+    if xcrun -sdk macosx metal -v >/dev/null 2>&1; then
+      make -C "$OMLX" install PYTHON="$PY"
+    else
+      echo "warning: no Metal compiler (install full Xcode for the fast kernels); installing without them"
+      make -C "$OMLX" install-no-kernels PYTHON="$PY"
+    fi
+  fi
+}
+
+apply_patch() {
+  local p="$REPO/patches/$1"
+  if git -C "$OMLX" apply --reverse --check "$p" 2>/dev/null; then echo "already applied: $1"; return; fi
+  git -C "$OMLX" apply "$p" && echo "applied: $1"
+}
+
+patch_omlx() {
+  say "Applying the oMLX patches"
+  apply_patch omlx-skip-namespace-tools.patch
+  apply_patch omlx-mtp-draft-vocab.patch
+  apply_patch omlx-anthropic-cache-friendly.patch
+  # verify-kernel tiling measured on a 40-core M3 Max; other chips keep oMLX's own value
+  if [[ "$(sysctl -n machdep.cpu.brand_string)" == "Apple M3 Max" ]]; then
+    apply_patch omlx-m3max-row-sharing.patch
+  fi
+}
+
+fix_mlx_events() {
+  say "Checking for the macOS one-shared-event bug"
+  local probe="$PREFIX/build/shared_event_limit"
+  mkdir -p "$PREFIX/build"
+  clang -fobjc-arc -framework Metal -framework Foundation -o "$probe" "$REPO/tools/metal/shared_event_limit.m" 2>/dev/null
+  if "$probe" 2 0 | grep -q "held 2/2"; then echo "not affected"; return; fi
+  if "$PY" -c "import mlx.core as mx, sys; a = mx.ones((64, 64)); mx.eval(a @ a); mx.synchronize()" 2>/dev/null \
+     && [[ -f "$PREFIX/build/.mlx-event-fix" ]]; then
+    echo "patched MLX already installed"; return
+  fi
+  local ver; ver=$("$PY" -c "import mlx.core as mx; print(mx.__version__)")
+  [[ "$ver" == 0.32.5 ]] || die "this macOS needs the MLX shared-event patch, which is made for MLX 0.32.5 (found $ver)"
+  echo "affected: building MLX $ver with the fallback patch (~10 min)"
+  local src="$PREFIX/build/mlx-$ver"
+  [[ -d "$src" ]] || git clone --quiet --depth 1 --branch "v$ver" https://github.com/ml-explore/mlx.git "$src"
+  git -C "$src" apply --reverse --check "$REPO/patches/mlx-0.32.5-shared-event-fallback.patch" 2>/dev/null \
+    || git -C "$src" apply "$REPO/patches/mlx-0.32.5-shared-event-fallback.patch"
+  "$PY" -m pip install --quiet cmake
+  "$OMLX/.venv/bin/cmake" -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
+    -DMLX_BUILD_TESTS=OFF -DMLX_BUILD_EXAMPLES=OFF -DMLX_BUILD_BENCHMARKS=OFF -DMLX_BUILD_PYTHON_BINDINGS=OFF \
+    -DMLX_VERSION="$ver" >/dev/null
+  "$OMLX/.venv/bin/cmake" --build "$src/build" --target mlx -j "$(sysctl -n hw.ncpu)" >/dev/null
+  local lib; lib=$("$PY" -c "import mlx.core as mx, os; print(os.path.join(os.path.dirname(mx.__file__), 'lib', 'libmlx.dylib'))")
+  [[ -f "$lib.orig" ]] || cp "$lib" "$lib.orig"
+  cp "$src/build/libmlx.dylib" "$lib.new" && codesign -f -s - "$lib.new" 2>/dev/null && mv "$lib.new" "$lib"
+  "$PY" -c "import mlx.core as mx; a = mx.ones((64, 64)); mx.eval(a @ a); mx.synchronize()" || die "patched MLX failed its smoke test"
+  touch "$PREFIX/build/.mlx-event-fix"
+  echo "patched libmlx installed (original kept as libmlx.dylib.orig)"
+}
+
+get_model() {
+  say "Getting the 8-bit checkpoint"
+  mkdir -p "$MODELS"
+  if [[ -n "$MODEL_SRC" ]]; then
+    [[ -f "$MODEL_SRC/config.json" ]] || die "MODEL_SRC=$MODEL_SRC has no config.json"
+    SRC="$MODEL_SRC"
+  else
+    SRC="$MODELS/$SRC_NAME"
+    "$OMLX/.venv/bin/hf" download "$HF_REPO" --local-dir "$SRC"
+  fi
+  echo "source: $SRC"
+}
+
+build_variants() {
+  local tools="$REPO/tools" work="$PREFIX/build"
+  if has_variant q6 || has_variant fast; then
+    if [[ ! -f "$work/imatrix8.pkl" ]]; then
+      say "Measuring activation importance on the 8-bit model (~7 min)"
+      (cd "$work" && "$PY" -I "$tools/collect_imatrix.py" "$SRC" "$work/imatrix8.pkl" | grep -E '^entries' || true)
+      [[ -f "$work/imatrix8.pkl" ]] || die "imatrix collection failed"
+    fi
+  fi
+  if has_variant q6 && [[ ! -f "$MODELS/$Q6_NAME/config.json" ]]; then
+    say "Building the 6-bit model (~4 min)"
+    (cd "$work" && "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$Q6_NAME" 6 "$work/imatrix8.pkl" | tail -1)
+  fi
+  if has_variant fast && [[ ! -f "$MODELS/$FAST_NAME/config.json" ]]; then
+    say "Building the 4/6/8 model (~4 min)"
+    (cd "$work" && EXPERT_BITS=4 EXPERT_DOWN_BITS=6 "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$FAST_NAME" 6 "$work/imatrix8.pkl" | tail -1)
+  fi
+  if has_variant q8 && [[ "$SRC" != "$MODELS/$SRC_NAME" && ! -e "$MODELS/$SRC_NAME" ]]; then
+    ln -s "$SRC" "$MODELS/$SRC_NAME"
+  fi
+}
+
+server_env() {
+  cat <<EOF
+OMLX_ANTHROPIC_CACHE_FRIENDLY=1
+OMLX_SKIP_NAMESPACE_TOOLS=1
+OMLX_MTP_DRAFT_VOCAB=$REPO/data/qwen4-draft-vocab.txt
+OMLX_MTP_DRAFT_VOCAB_N=60000
+EOF
+}
+
+start_server() {
+  local args=(serve --model-dir "$MODELS" --base-path "$HOME/.omlx" --host 127.0.0.1 --port "$PORT"
+              --api-key "$API_KEY" --paged-ssd-cache-max-size 20GB --log-level info)
+  if curl -sf "$BASE/health" >/dev/null; then
+    say "A server already answers on $BASE; configuring it"
+  elif [[ "$NO_LAUNCHD" == 1 ]]; then
+    say "Starting the server on $BASE (background process)"
+    mkdir -p "$PREFIX/logs"
+    ( set -a; eval "$(server_env)"; set +a
+      nohup "$OMLX/.venv/bin/omlx" "${args[@]}" > "$PREFIX/logs/omlx.log" 2>&1 & )
+  else
+    say "Installing the launchd service $LABEL on $BASE"
+    local plist="$HOME/Library/LaunchAgents/$LABEL.plist" env_xml="" prog_xml=""
+    while IFS='=' read -r k v; do env_xml+="    <key>$k</key><string>$v</string>"$'\n'; done < <(server_env)
+    for a in "$OMLX/.venv/bin/omlx" "${args[@]}"; do prog_xml+="    <string>$a</string>"$'\n'; done
+    mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+    cat > "$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+$prog_xml  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+$env_xml  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/$LABEL.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/$LABEL.log</string>
+</dict>
+</plist>
+EOF
+    plutil -lint "$plist" >/dev/null
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist"
+  fi
+  for _ in $(seq 1 180); do curl -sf "$BASE/health" >/dev/null && break; sleep 1; done
+  curl -sf "$BASE/health" >/dev/null || die "the server did not come up on $BASE"
+}
+
+set_model() {  # model-id json-settings
+  curl -sf -X PUT -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+    -d "$2" "$BASE/admin/api/models/$1/settings" >/dev/null || die "could not configure $1"
+}
+
+configure_models() {
+  say "Configuring model names and MTP"
+  curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+    -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
+  local common='"mtp_enabled": true, "qwen4_ple_ssd_offload": true'
+  local default=""
+  if has_variant q6; then default="$Q6_NAME"; elif has_variant fast; then default="$FAST_NAME"; else default="$SRC_NAME"; fi
+  if has_variant fast && [[ "$default" != "$FAST_NAME" ]]; then
+    set_model "$FAST_NAME" "{\"model_alias\": \"qwen4-fast\", \"is_default\": false, \"is_pinned\": false, $common}"
+  fi
+  if has_variant q8 && [[ "$default" != "$SRC_NAME" ]]; then
+    set_model "$SRC_NAME" "{\"model_alias\": \"qwen4-q8\", \"is_default\": false, \"is_pinned\": false, $common}"
+  fi
+  set_model "$default" "{\"model_alias\": \"qwen4\", \"is_default\": true, \"is_pinned\": true, $common}"
+  curl -sf -X POST -H "Authorization: Bearer $API_KEY" "$BASE/admin/api/models/$default/load" >/dev/null || true
+  echo "qwen4 -> $default"
+}
+
+install_launchers() {
+  say "Installing launchers"
+  mkdir -p "$HOME/.local/bin"
+  sed "s#127.0.0.1:11435#127.0.0.1:$PORT#g; s#com.rekar.qwen4-omlx#$LABEL#g" "$REPO/examples/claude-qwen" > "$HOME/.local/bin/claude-qwen"
+  chmod +x "$HOME/.local/bin/claude-qwen"
+  echo "claude-qwen -> ~/.local/bin/claude-qwen"
+  mkdir -p "$HOME/.codex"
+  if [[ ! -f "$HOME/.codex/qwen.config.toml" ]]; then
+    cat > "$HOME/.codex/qwen.config.toml" <<EOF
+# Local Qwen4 through oMLX ($BASE). Use: codex --profile qwen
+model_provider = "qwen-local"
+model = "qwen4"
+model_reasoning_effort = "high"
+model_context_window = 262144
+
+[model_providers.qwen-local]
+name = "Qwen4 local (oMLX)"
+base_url = "$BASE/v1"
+wire_api = "responses"
+request_max_retries = 2
+stream_idle_timeout_ms = 1800000
+EOF
+    echo "codex profile -> ~/.codex/qwen.config.toml"
+  fi
+  mkdir -p "$HOME/.config/goose/custom_providers"
+  cat > "$HOME/.config/goose/custom_providers/omlx_qwen4.json" <<EOF
+{
+  "name": "omlx_qwen4",
+  "engine": "openai",
+  "display_name": "Local Qwen4 (oMLX)",
+  "description": "Qwen4-35B-A3B on this Mac via oMLX at $BASE",
+  "api_key_env": "OMLX_QWEN4_API_KEY",
+  "base_url": "$BASE/v1/chat/completions",
+  "models": [
+    {"name": "qwen4", "context_limit": 262144},
+    {"name": "qwen4-fast", "context_limit": 262144},
+    {"name": "qwen4-q8", "context_limit": 262144}
+  ],
+  "supports_streaming": true,
+  "requires_auth": false
+}
+EOF
+  echo "goose provider -> ~/.config/goose/custom_providers/omlx_qwen4.json"
+}
+
+smoke_test() {
+  say "Smoke test"
+  local t0 t1 out
+  t0=$("$PY" -c 'import time; print(time.time())')
+  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "qwen4",
+    "messages": [{"role": "user", "content": "Write a Python function that checks whether a number is prime, with a docstring."}],
+    "max_tokens": 300, "temperature": 0, "chat_template_kwargs": {"enable_thinking": false}}') || die "chat request failed"
+  t1=$("$PY" -c 'import time; print(time.time())')
+  "$PY" -c "import json, sys; d = json.loads(sys.argv[1]); u = d['usage']; print(f\"{u['completion_tokens']} tokens in {float(sys.argv[3]) - float(sys.argv[2]):.1f}s (includes load/prefill), {u.get('generation_tokens_per_second', 0):.0f} tok/s decode\")" "$out" "$t0" "$t1"
+  echo
+  echo "Done. Try: claude-qwen   |   codex --profile qwen   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
+}
+
+check_system
+install_omlx
+patch_omlx
+fix_mlx_events
+get_model
+build_variants
+start_server
+configure_models
+install_launchers
+smoke_test

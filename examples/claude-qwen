@@ -1,15 +1,27 @@
 #!/bin/zsh
-# Claude Code on the local Qwen4 server (oMLX or llama-server on :11435). Other Claude Code sessions are not affected.
-for v in ${(k)parameters[(I)CLAUDE_CODE_*]} ${(k)parameters[(I)ANTHROPIC_*]}; do unset $v; done
-curl -sf http://127.0.0.1:11435/health >/dev/null || { echo "Qwen server not running on :11435"; exit 1; }
+# Claude Code on the local Qwen4 model (oMLX service on :11435). Other sessions stay on Claude.
+for v in ${(k)parameters[(I)CLAUDE_CODE_*]} ${(k)parameters[(I)ANTHROPIC_*]} CLAUDE_PID CLAUDE_EFFORT CLAUDE_AGENT_SDK_VERSION CLAUDE_AGENT_SDK_MCP_NO_PREFIX CLAUDE_PREVIEW_CLASSIFIER_FLOOR; do unset $v; done
+curl -sf http://127.0.0.1:11435/health >/dev/null || { echo "Qwen server not running: launchctl kickstart gui/$(id -u)/com.rekar.qwen4-omlx"; exit 1; }
 export ANTHROPIC_BASE_URL=http://127.0.0.1:11435
 export ANTHROPIC_AUTH_TOKEN=local-qwen
+export ANTHROPIC_API_KEY=""
+export ANTHROPIC_CUSTOM_MODEL_OPTION=qwen4
+export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME="Qwen4 35B (local)"
 export ANTHROPIC_MODEL=qwen4
+# every tier on the one loaded model: a second model would cost 25-44 GB more RAM and a load per switch
 export ANTHROPIC_DEFAULT_OPUS_MODEL=qwen4 ANTHROPIC_DEFAULT_SONNET_MODEL=qwen4 ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4 CLAUDE_CODE_SUBAGENT_MODEL=qwen4
+# Qwen4's real window, used for both the reported context and the auto-compact point
 export CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=262144
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
-export API_TIMEOUT_MS=1800000
+export CLAUDE_CODE_AUTO_MODE_SERVER=0
+export API_TIMEOUT_MS=3000000
 export CLAUDE_CODE_EFFORT_LEVEL=high
-# Claude Code puts a per-session hash in the first system block; it would defeat the prefix cache on every new session
+# the per-session billing hash at the top of the system prompt would defeat the local prompt cache
 export CLAUDE_CODE_ATTRIBUTION_HEADER=0
-exec claude --model qwen4 "$@"
+args=()
+# the LSP tool's schema joins the prompt mid-session and forces a full re-prefill; skip it unless the caller chose tools
+(( ${@[(I)--disallowedTools*]} || ${@[(I)--disallowed-tools*]} )) || args+=(--disallowedTools LSP)
+# local prefill can outrun the plan-mode auto classifier's deadline
+(( ${@[(I)--settings*]} )) || args+=(--settings '{"useAutoModeDuringPlan":false}')
+exec claude --model qwen4 "${args[@]}" "$@"
