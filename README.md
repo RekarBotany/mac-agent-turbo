@@ -11,21 +11,29 @@ Run Qwen4-35B-A3B on an Apple Silicon Mac at Claude-Code-usable speed: one insta
 |---|---|
 | decode speed | **~140-150 tok/s** on code, **~110-115** on English prose, ~100+ on Arabic/Kurdish/French (2.7x plain llama.cpp on code) |
 | quality | 6-bit default matches 8-bit: perplexity within 0.2%, HumanEval 93.3% vs 92.1% |
-| memory | 31 GB resident for the 6-bit default (25 GB for the 4/6/8 build) |
+| memory | 31 GB resident for the 6-bit default; 25 GB (4/6/8) and 20 GB (4-bit) builds for 48 GB and 32-36 GB Macs |
 | Claude Code | new session answers in ~2 s instead of 8-15 s; Claude Code, Codex and Goose all solve the agent test set |
 | setup | `./install.sh` |
 
 ## Quick start
 
-On an Apple Silicon Mac with 64 GB or more (128 GB recommended), Python 3.13 and Xcode:
+On an Apple Silicon Mac with 32 GB or more, Python 3.13 and Xcode:
 
 ```sh
 git clone https://github.com/RekarBotany/qwen4-mac-turbo && cd qwen4-mac-turbo
-./install.sh                          # 6-bit default model
-VARIANTS=q6,fast,q8 ./install.sh      # also the 4/6/8 speed build and the 8-bit source
+./install.sh                          # the best build for this Mac's memory
+VARIANTS=q6,fast,q8 ./install.sh      # 64 GB+: also the 4/6/8 speed build and the 8-bit source
 ```
 
-`install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the 6-bit model from it, runs the server as a launchd service on `127.0.0.1:11435` with MTP and the pruned draft vocabulary on, and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint) and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
+| Mac memory | build `install.sh` picks | resident | HumanEval |
+|---|---|---|---|
+| 64 GB or more | 6-bit (`q6`) | 31 GB | 93.3% |
+| 48-63 GB | 4-bit expert gate/up, 6/8-bit rest (`fast`) | 25 GB | 91.5% |
+| 32-47 GB | 4-bit (`q4`) | 20 GB | 88.4% |
+
+Only the 128 GB M3 Max is tested. The smaller builds are sized to fit, and building them peaks at 14 GB, but they have not run on a smaller Mac; a 32 GB Mac may need more GPU memory than macOS gives by default (`sudo sysctl iogpu.wired_limit_mb=26000`, reset at reboot). Speed scales with memory bandwidth, so a Pro chip (150-273 GB/s) runs well below the M3 Max numbers here (400 GB/s).
+
+`install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the chosen model from it with the published activation-importance file (so no Mac has to run the 8-bit model), runs the server as a launchd service on `127.0.0.1:11435` with MTP and the pruned draft vocabulary on, and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint) and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
 
 If something fails, `./doctor.sh` checks the Mac, the oMLX checkout and patches, MLX, the server and the launchers, and prints a report to paste into an issue.
 
@@ -133,7 +141,7 @@ oMLX's verify kernels give every row of a speculative window the exact arithmeti
 
 To see the verify pass per kernel, `patches/mlx-0.32.5-profile-labels.patch` adds `MLX_PROFILE_LABELS=1` to MLX: each command buffer is labelled with the ops it carries (custom kernels by name, plus output shapes). Run with `MLX_MAX_OPS_PER_BUFFER=0` and a Metal System Trace (`xcrun xctrace record --template 'Metal System Trace' --attach PID`), every GPU interval is one op. For a 4-token verify window: the 40 MoE layers take ~5.6 ms (gate+up ~80 us + down ~59 us per layer), the 248K-row vocabulary head 1.2 ms (~330 GB/s), the hyper-connection kernels ~1.6 ms. Real routing puts ~20 distinct experts in a 4-token window (61% of 32), and the window kernel already gets that reuse through the cache (140 us/layer, against 131 us when all rows share their experts and 187 us when none do), so an expert-deduplicating kernel would save only a few us per layer. The pass reads ~3.5 GB, a ~10.6 ms floor at the ~330 GB/s this chip sustains; it runs in ~14.5 ms.
 
-### Three quality levels, one server
+### Four builds, one server
 
 All three builds are served side by side (oMLX `model_alias`). The default is the 6-bit oQ6w (`qwen4`: 8-bit perplexity at nearly the speed of the 4/6/8 mix), with `qwen4-fast` = oQ6e4d6 and `qwen4-q8` = oQ8e. Same 12-prompt mix, back to back, all lossless speed-ups on:
 
@@ -143,6 +151,8 @@ All three builds are served side by side (oMLX `model_alias`). The default is th
 | **`qwen4` (oQ6w, default)** | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
 | `qwen4-q8` (oQ8e) | 115.1 | 83.3 | 80.5 | reference |
 
+The 4-bit build (`VARIANTS=q4`, alias `qwen4-q4` next to a bigger default) is for 32-47 GB Macs. Measured back to back against `qwen4` on the M3 Max: code 149.5 vs 140.0 tok/s, prose 109.1 vs 108.0, multilingual 113.7 vs 101.8, at 20.1 GB instead of 30.8 GB.
+
 HumanEval (all 164 problems, greedy, thinking off, oMLX's own prompt, extraction and grading in `omlx/eval/humaneval.py`) agrees with the perplexity numbers:
 
 | alias | HumanEval pass@1 |
@@ -150,8 +160,9 @@ HumanEval (all 164 problems, greedy, thinking off, oMLX's own prompt, extraction
 | `qwen4` (6-bit oQ6w) | 153/164 = 93.3% |
 | `qwen4-q8` (8-bit oQ8e) | 151/164 = 92.1% |
 | `qwen4-fast` (4/6/8) | 150/164 = 91.5% |
+| `qwen4-q4` (4-bit oQ4w) | 145/164 = 88.4% |
 
-Ten problems fail on all three; the builds disagree on only six, in both directions, so the spread is noise rather than a quality ranking.
+Ten problems fail on all of 6-bit, 8-bit and 4/6/8; those three disagree on only six, in both directions, so their spread is noise rather than a quality ranking. The 4-bit build is a real step down: it differs from the 6-bit default on 14 problems, mostly losses.
 
 The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, the 6-bit default gives the same perplexity at ~12-18% more tokens per second.
 

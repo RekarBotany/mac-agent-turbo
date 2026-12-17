@@ -4,6 +4,7 @@
 #
 #   ./install.sh                         # everything, defaults below
 #   VARIANTS=q6,fast,q8 ./install.sh     # also build the 4/6/8 mix and serve the 8-bit source
+#   VARIANTS=q4 ./install.sh             # 4-bit only (the default on 32-47 GB Macs)
 #   MODEL_SRC=/path/to/oQ8e ./install.sh # reuse an already downloaded 8-bit checkpoint
 #
 # Re-running is safe: finished steps are skipped.
@@ -14,7 +15,7 @@ PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"       # oMLX source, venv and build fi
 MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
 PORT="${PORT:-11435}"
 API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
-VARIANTS="${VARIANTS:-q6}"                       # q6 (default model), fast (4/6/8 mix), q8 (8-bit source)
+VARIANTS="${VARIANTS:-}"                         # q6 (6-bit), fast (4/6/8 mix), q4 (4-bit), q8 (8-bit source); default by memory
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
 LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
@@ -25,6 +26,10 @@ HF_REPO="mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 SRC_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 Q6_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6w-mtp"
 FAST_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6e4d6-mtp"
+Q4_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ4w-mtp"
+# Activation importance of the 8-bit model on oMLX's calibration set; collecting it needs ~40 GB and ~20 min.
+IMATRIX_URL="https://github.com/RekarBotany/qwen4-mac-turbo/releases/download/v1.1.0/imatrix8.npz"
+IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5"
 
 OMLX="$PREFIX/omlx"
 PY="$OMLX/.venv/bin/python"
@@ -37,8 +42,18 @@ has_variant() { [[ ",$VARIANTS," == *",$1,"* ]]; }
 check_system() {
   say "Checking the Mac"
   [[ "$(uname -s)" == Darwin && "$(uname -m)" == arm64 ]] || die "needs an Apple Silicon Mac"
-  local mem_gb; mem_gb=$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))
-  (( mem_gb >= 64 )) || die "needs at least 64 GB of memory (this Mac has $mem_gb GB)"
+  MEM_GB="${MEM_GB:-$(( $(sysctl -n hw.memsize) / 1024 / 1024 / 1024 ))}"
+  local mem_gb=$MEM_GB
+  (( mem_gb >= 32 )) || die "needs at least 32 GB of memory (this Mac has $mem_gb GB)"
+  if [[ -z "$VARIANTS" ]]; then
+    if (( mem_gb >= 64 )); then VARIANTS=q6; elif (( mem_gb >= 48 )); then VARIANTS=fast; else VARIANTS=q4; fi
+  fi
+  if (( mem_gb < 64 )); then
+    ! has_variant q8 || die "the 8-bit model needs a 64 GB Mac"
+    if (( mem_gb < 48 )) && { has_variant q6 || has_variant fast; }; then die "on a $mem_gb GB Mac use VARIANTS=q4"; fi
+    ! has_variant q6 || echo "warning: the 6-bit model needs ~31 GB of GPU memory; fast or q4 fit a $mem_gb GB Mac better"
+  fi
+  echo "variants: $VARIANTS"
   command -v git >/dev/null || die "git is missing (xcode-select --install)"
   PYTHON313="$(command -v python3.13 || true)"
   [[ -n "$PYTHON313" ]] || PYTHON313="$(brew --prefix python@3.13 2>/dev/null)/bin/python3.13"
@@ -123,28 +138,42 @@ get_model() {
     [[ -f "$MODEL_SRC/config.json" ]] || die "MODEL_SRC=$MODEL_SRC has no config.json"
     SRC="$MODEL_SRC"
   else
-    SRC="$MODELS/$SRC_NAME"
+    # Served only when VARIANTS has q8; otherwise kept outside the model directory.
+    if has_variant q8; then SRC="$MODELS/$SRC_NAME"; else SRC="$PREFIX/$SRC_NAME"; fi
     "$OMLX/.venv/bin/hf" download "$HF_REPO" --local-dir "$SRC"
   fi
   echo "source: $SRC"
 }
 
 build_variants() {
-  local tools="$REPO/tools" work="$PREFIX/build"
-  if has_variant q6 || has_variant fast; then
-    if [[ ! -f "$work/imatrix8.pkl" ]]; then
-      say "Measuring activation importance on the 8-bit model (~7 min)"
-      (cd "$work" && "$PY" -I "$tools/collect_imatrix.py" "$SRC" "$work/imatrix8.pkl" | grep -E '^entries' || true)
-      [[ -f "$work/imatrix8.pkl" ]] || die "imatrix collection failed"
+  local tools="$REPO/tools" work="$PREFIX/build" imatrix="$PREFIX/build/imatrix8.npz"
+  mkdir -p "$work"
+  if has_variant q6 || has_variant fast || has_variant q4; then
+    if [[ ! -f "$imatrix" ]]; then
+      say "Downloading the activation importance file (200 MB)"
+      if curl -fL --retry 3 -o "$imatrix.part" "$IMATRIX_URL" \
+          && [[ "$(shasum -a 256 "$imatrix.part" | cut -d' ' -f1)" == "$IMATRIX_SHA256" ]]; then
+        mv "$imatrix.part" "$imatrix"
+      else
+        rm -f "$imatrix.part"
+        (( MEM_GB >= 64 )) || die "could not download $IMATRIX_URL (or its checksum differs)"
+        say "Measuring activation importance on the 8-bit model instead (~20 min)"
+        (cd "$work" && "$PY" -I "$tools/collect_imatrix.py" "$SRC" "$imatrix" | grep -E '^entries' || true)
+        [[ -f "$imatrix" ]] || die "imatrix collection failed"
+      fi
     fi
   fi
   if has_variant q6 && [[ ! -f "$MODELS/$Q6_NAME/config.json" ]]; then
     say "Building the 6-bit model (~4 min)"
-    (cd "$work" && "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$Q6_NAME" 6 "$work/imatrix8.pkl" | tail -1)
+    (cd "$work" && "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$Q6_NAME" 6 "$imatrix" | tail -1)
   fi
   if has_variant fast && [[ ! -f "$MODELS/$FAST_NAME/config.json" ]]; then
     say "Building the 4/6/8 model (~4 min)"
-    (cd "$work" && EXPERT_BITS=4 EXPERT_DOWN_BITS=6 "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$FAST_NAME" 6 "$work/imatrix8.pkl" | tail -1)
+    (cd "$work" && EXPERT_BITS=4 EXPERT_DOWN_BITS=6 "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$FAST_NAME" 6 "$imatrix" | tail -1)
+  fi
+  if has_variant q4 && [[ ! -f "$MODELS/$Q4_NAME/config.json" ]]; then
+    say "Building the 4-bit model (~4 min)"
+    (cd "$work" && "$PY" -I "$tools/requant_oq.py" "$SRC" "$MODELS/$Q4_NAME" 4 "$imatrix" | tail -1)
   fi
   if has_variant q8 && [[ "$SRC" != "$MODELS/$SRC_NAME" && ! -e "$MODELS/$SRC_NAME" ]]; then
     ln -s "$SRC" "$MODELS/$SRC_NAME"
@@ -214,7 +243,11 @@ configure_models() {
     -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
   local common='"mtp_enabled": true, "qwen4_ple_ssd_offload": true'
   local default=""
-  if has_variant q6; then default="$Q6_NAME"; elif has_variant fast; then default="$FAST_NAME"; else default="$SRC_NAME"; fi
+  if has_variant q6; then default="$Q6_NAME"; elif has_variant fast; then default="$FAST_NAME"
+  elif has_variant q4; then default="$Q4_NAME"; else default="$SRC_NAME"; fi
+  if has_variant q4 && [[ "$default" != "$Q4_NAME" ]]; then
+    set_model "$Q4_NAME" "{\"model_alias\": \"qwen4-q4\", \"is_default\": false, \"is_pinned\": false, $common}"
+  fi
   if has_variant fast && [[ "$default" != "$FAST_NAME" ]]; then
     set_model "$FAST_NAME" "{\"model_alias\": \"qwen4-fast\", \"is_default\": false, \"is_pinned\": false, $common}"
   fi
@@ -262,7 +295,8 @@ EOF
   "models": [
     {"name": "qwen4", "context_limit": 262144},
     {"name": "qwen4-fast", "context_limit": 262144},
-    {"name": "qwen4-q8", "context_limit": 262144}
+    {"name": "qwen4-q8", "context_limit": 262144},
+    {"name": "qwen4-q4", "context_limit": 262144}
   ],
   "supports_streaming": true,
   "requires_auth": false
