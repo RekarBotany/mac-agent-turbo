@@ -88,15 +88,15 @@ To see the verify pass per kernel, `patches/mlx-0.32.5-profile-labels.patch` add
 
 ### Three quality levels, one server
 
-All three builds are served side by side (oMLX `model_alias`): `qwen4` = oQ6e4d6 (default), `qwen4-q6` = oQ6w, `qwen4-q8` = oQ8e. Same 12-prompt mix, back to back, all lossless speed-ups on:
+All three builds are served side by side (oMLX `model_alias`). The default is the 6-bit oQ6w (`qwen4`: 8-bit perplexity at nearly the speed of the 4/6/8 mix), with `qwen4-fast` = oQ6e4d6 and `qwen4-q8` = oQ8e. Same 12-prompt mix, back to back, all lossless speed-ups on:
 
 | alias | code | prose | multilingual | quality vs 8-bit |
 |---|---|---|---|---|
-| `qwen4` (4-bit expert gate/up, 6/8-bit rest) | 132.7 | 99.2 | 93.3 | ppl code -0.3%, prose +0.8% |
-| `qwen4-q6` (oQ6w) | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
+| `qwen4-fast` (4-bit expert gate/up, 6/8-bit rest) | 132.7 | 99.2 | 93.3 | ppl code -0.3%, prose +0.8% |
+| **`qwen4` (oQ6w, default)** | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
 | `qwen4-q8` (oQ8e) | 115.1 | 83.3 | 80.5 | reference |
 
-The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, `qwen4-q6` gives the same perplexity at ~12-18% more tokens per second.
+The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, the 6-bit default gives the same perplexity at ~12-18% more tokens per second.
 
 ### Abliteration does not cost MTP acceptance
 
