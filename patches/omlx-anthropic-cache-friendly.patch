@@ -1,5 +1,5 @@
 diff --git a/omlx/api/anthropic_utils.py b/omlx/api/anthropic_utils.py
-index 230dd9d..96d606f 100644
+index 230dd9d..77d2457 100644
 --- a/omlx/api/anthropic_utils.py
 +++ b/omlx/api/anthropic_utils.py
 @@ -7,9 +7,11 @@ Handles conversion between Anthropic API format and internal oMLX format.
@@ -24,7 +24,7 @@ index 230dd9d..96d606f 100644
          return base, list(request.messages)
  
      extracted_parts: list[str] = []
-@@ -776,9 +780,158 @@ def _normalize_in_messages_system(
+@@ -776,9 +780,177 @@ def _normalize_in_messages_system(
          system_text = "\n\n".join(p for p in (base, extra) if p)
      else:
          system_text = base
@@ -55,6 +55,7 @@ index 230dd9d..96d606f 100644
 +    "Treat this as a failure to load their tools",
 +)
 +_NAME_LINE = re.compile(r"^[A-Za-z0-9_.:\-]+$")
++_DEFERRED_TOOLS = "The following deferred tools are now available"
 +
 +
 +def _split_session_sections(text: str) -> tuple[str, str]:
@@ -69,14 +70,22 @@ index 230dd9d..96d606f 100644
 +        else:
 +            sections[-1].append(line)
 +    static: list[str] = []
++    # Per-directory sections first, then what depends on which MCP servers had
++    # connected when the request was sent: sessions started in one directory then
++    # share a longer cached prefix.
 +    session: list[str] = []
++    mcp: list[str] = []
 +    for sec in sections:
 +        head = sec[0].strip() if sec else ""
-+        if head in ("# Memory", "# MCP Server Instructions") or head.startswith("gitStatus:"):
++        if head == "# MCP Server Instructions":
++            mcp.extend(sec)
++        elif head == "# Memory" or head.startswith("gitStatus:"):
 +            session.extend(sec)
 +        elif head == "# Environment" and any("working directory:" in l for l in sec):
-+            # the per-session part is the heading and its bullet list, up to the first blank line
-+            cut = next((i for i, l in enumerate(sec) if i > 0 and not l.strip()), len(sec))
++            # the per-session part is the heading, its intro line and its bullet list
++            cut = next(
++                (i for i, l in enumerate(sec) if i > 1 and not l.startswith(" - ")), len(sec)
++            )
 +            session.extend(sec[:cut])
 +            static.extend(sec[cut:])
 +        else:
@@ -91,15 +100,25 @@ index 230dd9d..96d606f 100644
 +        para.append(line)
 +        if not line.strip() and not in_fence:
 +            first = next((l.strip() for l in para if l.strip()), "")
-+            (session if first.startswith(_SESSION_PARAGRAPHS) else kept).extend(para)
++            if first.startswith(_DEFERRED_TOOLS):
++                mcp.extend(_sort_name_runs(para))
++            elif first.startswith(_SESSION_PARAGRAPHS):
++                mcp.extend(para)
++            else:
++                kept.extend(para)
 +            para = []
 +    kept.extend(para)
 +    static = kept[:-1] if kept and kept[-1] == "" else kept
-+    # Sort runs of bare names (the deferred-tool list arrives in a different order
-+    # each session); a list of names means the same in any order.
++    out = _sort_name_runs(static)
++    return "\n".join(out).strip("\n"), "\n".join(session + mcp).strip("\n")
++
++
++def _sort_name_runs(lines: list[str]) -> list[str]:
++    # The deferred-tool list arrives in a different order each session; a list of
++    # names means the same in any order.
 +    out: list[str] = []
 +    run: list[str] = []
-+    for line in static + [None]:
++    for line in lines + [None]:
 +        if line is not None and _NAME_LINE.match(line):
 +            run.append(line)
 +            continue
@@ -107,7 +126,7 @@ index 230dd9d..96d606f 100644
 +        run = []
 +        if line is not None:
 +            out.append(line)
-+    return "\n".join(out).strip("\n"), "\n".join(session).strip("\n")
++    return out
 +
 +
 +def _message_text(msg: AnthropicMessage) -> Optional[str]:

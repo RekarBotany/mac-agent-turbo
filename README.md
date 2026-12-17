@@ -208,11 +208,20 @@ The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it
 
 A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096-token prefill chunk shows the routed-expert `gather_qmm` (gate+up 11.3 ms, down 6.9 ms per layer-chunk) running at ~10-12 TFLOPS, close to what this GPU sustains, so the knobs that look tempting do not move it: prefill chunk 2,048 / 4,096 / 8,192 tokens and a resident (not SSD-mapped) PLE table all landed within 2%. The remaining prefill lever is oMLX's ANE (Neural Engine) hybrid prefill, which the macOS 27.2 beta shared-event limit blocks (see above).
 
-### Claude Code: first request of a session in ~2 s (was 8-15 s)
+### Claude Code: fast session starts
 
 Within a session every turn reuses the prompt cache, but each new session started with 8-15 s of prefill. Rendering the requests oMLX actually receives showed why: of the ~15-20K-token opening prompt, Claude Code puts per-session text early (the per-project memory path in the system prompt, then a second system message after the user turn that starts with the working directory and lists MCP connection state that changes with server start-up timing), so everything after it was unique to one session. `patches/omlx-anthropic-cache-friendly.patch` (`OMLX_ANTHROPIC_CACHE_FRIENDLY=1`) moves those sections (`# Memory`, the working-directory part of `# Environment`, `gitStatus:`, MCP connection-state paragraphs, `# MCP Server Instructions`) to the start of the first user message as a `<system-reminder>`, sorts the deferred-tool name list, and places the opening system messages before the user turn. The system prefix is then identical across sessions and oMLX restores it exactly: a new session in a new folder re-prefills ~950 tokens instead of 6.7-11K, and its first reply comes in 1.9 s. A real bug-fix task went from 28-31 s to 19 s end to end.
 
-With MCP servers configured, Claude Code sometimes includes an MCP tool in the tool list and sometimes not (start-up race), which changes the tool block; each variant becomes cached after it has been seen twice. `claude-qwen --strict-mcp-config` (no MCP) gives the steady ~2 s start.
+Claude Code 2.1.337 sends its first request before all MCP servers have connected, so the MCP instructions and the deferred-tool list (~1.7K tokens with ~30 servers configured) differ between sessions. The patch therefore orders the moved text with the per-directory sections first (`# Memory`, working directory, `gitStatus:`) and the MCP-dependent text last, and ends the working-directory cut at the last bullet so the tool list that follows it is sorted like the rest. oMLX resumes a hybrid model only at a 4096-token boundary or a stored tail, and stores a tail where a new prompt leaves a recent one; with the per-directory text first, that tail lands after it. Four trivial `claude-qwen -p` sessions started in one folder (end to end, including Claude Code's own start-up):
+
+| session | reused from cache | re-prefilled | time |
+|---|---|---|---|
+| before the reorder | 16,551 | ~3,400 | 5.6-6.5 s |
+| 2 (stores a tail where it leaves session 1) | 16,551 | 3,390 | 5.8 s |
+| 3 (MCP servers connected in the same order) | 19,937 | 4 | 3.0 s |
+| 4 (a different connection order) | 18,002 | 1,933 | 4.5 s |
+
+A session in a new folder still re-prefills ~3.4K tokens, because the memory path in Claude Code's prompt is per project. `claude-qwen --strict-mcp-config` (no MCP servers) makes the opening prompt the same every time.
 
 ### Pruned draft vocabulary (lossless, +7.6% on code)
 
