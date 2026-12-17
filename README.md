@@ -172,6 +172,17 @@ Several agents or subagents at once share the GPU. Distinct code prompts, 400 to
 
 oMLX keeps MTP on for two streams and parks it from four up (its controller measured plain batched decoding faster there: verifying drafts for several sequences multiplies the expert rows each step reads). A single agent gets the full speed; parallel subagents trade per-stream speed for ~1.2-1.6x total throughput. Forcing MTP to stay on measured slower (8 streams: 191-203 vs 230-238 tok/s total with the controller parking it), so the controller's choice stands.
 
+### Agent edits: copying is already fast
+
+When an agent rewrites a file with a few changes, most of the output repeats the prompt. oMLX drafts those tokens by copying from the context and verifies up to 16 at once (`omlx/patches/mlx_lm_mtp/context_copy.py`), so a whole-file edit decodes at ~210 tok/s, against ~135 tok/s for fresh code (3 edits of 150-200-line Python files, 1,760-2,190 output tokens each, `qwen4`, greedy):
+
+| | tokens per verify | ms per verify | tok/s |
+|---|---|---|---|
+| copy windows up to 16 rows (default) | 13.3 | 59 | ~210 |
+| copy windows capped at 8 rows | 7.6 | 33 | ~212 |
+
+A 16-row verify costs about as much per token as an 8-row one, so wider windows would not help. In a Metal System Trace of the 16-row pass, per layer: routed+shared experts gate/up 435 us, down 196 us, the DeltaNet input projection (2048 to 12352) 334 us, hyper-connections 86 us. The time scales with rows even when every row uses the same 8 experts (595 vs 609 us per layer for the MoE pair at 16 rows), so these row-exact kernels are limited by per-row arithmetic, not by weight reads. Tried and measured, all byte-identical output: sharing weight passes across more rows in the dense projections (slower: register pressure), MoE down rows 2 or 8 (no change), and an expert-grouped gate/up kernel that unpacks each expert's weights once for all rows routed to it (gate/up 408 to 365 us per layer at 16 rows, no gain at 4 rows: about 3% on copy-heavy output).
+
 ### Upstream oMLX moves fast
 
 The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it took the patches unchanged and made long-context decode faster on the same 6-bit model (upstream's new Qwen4 QSA verify path), plus a Qwen tool-calling fix for agents:
