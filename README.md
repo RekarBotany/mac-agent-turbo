@@ -86,6 +86,18 @@ oMLX's verify kernels give every row of a speculative window the exact arithmeti
 
 To see the verify pass per kernel, `patches/mlx-0.32.5-profile-labels.patch` adds `MLX_PROFILE_LABELS=1` to MLX: each command buffer is labelled with the ops it carries (custom kernels by name, plus output shapes). Run with `MLX_MAX_OPS_PER_BUFFER=0` and a Metal System Trace (`xcrun xctrace record --template 'Metal System Trace' --attach PID`), every GPU interval is one op. For a 4-token verify window: the 40 MoE layers take ~5.6 ms (gate+up ~80 us + down ~59 us per layer), the 248K-row vocabulary head 1.2 ms (~330 GB/s), the hyper-connection kernels ~1.6 ms. Real routing puts ~20 distinct experts in a 4-token window (61% of 32), and the window kernel already gets that reuse through the cache (140 us/layer, against 131 us when all rows share their experts and 187 us when none do), so an expert-deduplicating kernel would save only a few us per layer. The pass reads ~3.5 GB, a ~10.6 ms floor at the ~330 GB/s this chip sustains; it runs in ~14.5 ms.
 
+### Three quality levels, one server
+
+All three builds are served side by side (oMLX `model_alias`): `qwen4` = oQ6e4d6 (default), `qwen4-q6` = oQ6w, `qwen4-q8` = oQ8e. Same 12-prompt mix, back to back, all lossless speed-ups on:
+
+| alias | code | prose | multilingual | quality vs 8-bit |
+|---|---|---|---|---|
+| `qwen4` (4-bit expert gate/up, 6/8-bit rest) | 132.7 | 99.2 | 93.3 | ppl code -0.3%, prose +0.8% |
+| `qwen4-q6` (oQ6w) | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
+| `qwen4-q8` (oQ8e) | 115.1 | 83.3 | 80.5 | reference |
+
+The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, `qwen4-q6` gives the same perplexity at ~12-18% more tokens per second.
+
 ### Abliteration does not cost MTP acceptance
 
 Huihui's abliterated checkpoint also changes the MTP head (dequantized weights differ from stock by 0.9-1.75%, against ~0.1% quantization noise on untouched layers), and keeps it consistent with the edited backbone: on the 12-prompt mix the stock and abliterated oQ8e models accept the same share of drafts (tokens per cycle 2.34 vs 2.32; first draft position 73.6% vs 74.7%) at the same speed. Re-training the MTP head on the abliterated backbone would not buy anything.
