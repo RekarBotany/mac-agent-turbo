@@ -20,7 +20,7 @@ NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the back
 LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
 
 OMLX_GIT="https://github.com/jundot/omlx.git"
-OMLX_REF="cfb5c5360478c38acea937ab70a4615d2a38f126"   # the commit these patches were made and measured on
+OMLX_REF="77373c9fd207f787f75215e9900079a5dd9d6b4a"   # the commit these patches were made and measured on
 HF_REPO="mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 SRC_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 Q6_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6w-mtp"

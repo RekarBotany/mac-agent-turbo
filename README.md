@@ -157,6 +157,16 @@ The 8-bit model has no lossless speed-up left on this chip: re-sweeping the veri
 
 Huihui's abliterated checkpoint also changes the MTP head (dequantized weights differ from stock by 0.9-1.75%, against ~0.1% quantization noise on untouched layers), and keeps it consistent with the edited backbone: on the 12-prompt mix the stock and abliterated oQ8e models accept the same share of drafts (tokens per cycle 2.34 vs 2.32; first draft position 73.6% vs 74.7%) at the same speed. Re-training the MTP head on the abliterated backbone would not buy anything.
 
+### Upstream oMLX moves fast
+
+The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it took the patches unchanged and made long-context decode faster on the same 6-bit model (upstream's new Qwen4 QSA verify path), plus a Qwen tool-calling fix for agents:
+
+| prompt length | `cfb5c53` | `77373c9` |
+|---|---|---|
+| ~1K tokens | 109.6 tok/s | 118.4 tok/s |
+| ~10.6K tokens | 97.3 tok/s | 102.0 tok/s |
+| ~36K tokens | 87.5 tok/s | 93.1 tok/s |
+
 ### Prefill is compute-bound
 
 A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096-token prefill chunk shows the routed-expert `gather_qmm` (gate+up 11.3 ms, down 6.9 ms per layer-chunk) running at ~10-12 TFLOPS, close to what this GPU sustains, so the knobs that look tempting do not move it: prefill chunk 2,048 / 4,096 / 8,192 tokens and a resident (not SSD-mapped) PLE table all landed within 2%. The remaining prefill lever is oMLX's ANE (Neural Engine) hybrid prefill, which the macOS 27.2 beta shared-event limit blocks (see above).
