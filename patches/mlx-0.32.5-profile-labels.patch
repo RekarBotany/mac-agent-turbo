@@ -1,0 +1,55 @@
+diff --git a/mlx/backend/metal/eval.cpp b/mlx/backend/metal/eval.cpp
+index b53feae..da641b9 100644
+--- a/mlx/backend/metal/eval.cpp
++++ b/mlx/backend/metal/eval.cpp
+@@ -2,6 +2,9 @@
+ #include <memory>
+ 
+ #include "mlx/backend/gpu/eval.h"
++#include "mlx/fast_primitives.h"
++#include <cstdlib>
++#include <sstream>
+ #include "mlx/backend/metal/device.h"
+ #include "mlx/backend/metal/utils.h"
+ #include "mlx/primitives.h"
+@@ -42,6 +45,26 @@ void eval(array& arr) {
+     }
+ 
+     debug_set_primitive_buffer_label(command_buffer, arr.primitive());
++    static const bool profile_labels = std::getenv("MLX_PROFILE_LABELS") != nullptr;
++    if (profile_labels) {
++      std::ostringstream label;
++      if (auto prev = command_buffer->label(); prev) {
++        label << prev->utf8String() << " | ";
++      }
++      if (auto* ck = dynamic_cast<fast::CustomKernel*>(&arr.primitive())) {
++        label << ck->kernel_name();
++      } else {
++        label << arr.primitive().name();
++      }
++      for (auto& o : outputs) {
++        label << " [";
++        for (auto d : o.shape()) {
++          label << d << ",";
++        }
++        label << "]";
++      }
++      command_buffer->setLabel(make_string(label));
++    }
+     arr.primitive().eval_gpu(arr.inputs(), outputs);
+   }
+   std::unordered_set<std::shared_ptr<array::Data>> buffers;
+diff --git a/mlx/fast_primitives.h b/mlx/fast_primitives.h
+index 7c2b1bf..094f4ad 100644
+--- a/mlx/fast_primitives.h
++++ b/mlx/fast_primitives.h
+@@ -543,6 +543,9 @@ class CustomKernel : public Primitive {
+       override;
+ 
+   DEFINE_NAME(CustomKernel);
++  const std::string& kernel_name() const {
++    return name_;
++  }
+   auto state() const {
+     return std::make_tuple(
+         name_,

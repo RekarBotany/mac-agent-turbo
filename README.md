@@ -70,6 +70,22 @@ The routed experts are ~55% of the bytes a 4-token verify pass reads (each extra
 
 oQ6e4d6 keeps prose perplexity within 0.8% of the 8-bit model (about llama.cpp Q5_K_M territory) and is 6-8% faster than oQ6w on every kind of text. Build it with `EXPERT_BITS=4 EXPERT_DOWN_BITS=6 tools/requant_oq.py SRC DST 6 imatrix.pkl`. The adaptive MTP controller never picked a depth above 3 on this model, so `mtp_adaptive_max_depth` has nothing to give; MLX command-buffer sizes and the prefill chunk size (2048/4096/8192) made no measurable difference either.
 
+### Kernel tuning for the M3 Max, and where the verify pass spends its time
+
+oMLX's verify kernels give every row of a speculative window the exact arithmetic of a one-token decode, so a tuned server produces byte-identical text and its model time per token is a clean metric. Sweeping their launch constants on this 40-core M3 Max (model time per generated token, 12-prompt mix):
+
+| setting | ms/token |
+|---|---|
+| stock (`_SHARED_ROWS_MIN_TILES = 2048`) | 6.98 |
+| **share one weight pass across rows from 256 tiles (2,048 output columns)** | **6.73 (-3.6%)** |
+| share always | 6.85 |
+| + MoE down rows 2 / 8, gate+up rows 4, gate+up simdgroups 4 | 6.78-6.83 (no gain) |
+| + PLE table resident instead of SSD-mapped | 6.60 (-2%, +23 GB RAM, not kept) |
+
+`patches/omlx-m3max-row-sharing.patch` holds the one-line change; the stock value was tuned on a much wider GPU.
+
+To see the verify pass per kernel, `patches/mlx-0.32.5-profile-labels.patch` adds `MLX_PROFILE_LABELS=1` to MLX: each command buffer is labelled with the ops it carries (custom kernels by name, plus output shapes). Run with `MLX_MAX_OPS_PER_BUFFER=0` and a Metal System Trace (`xcrun xctrace record --template 'Metal System Trace' --attach PID`), every GPU interval is one op. For a 4-token verify window: the 40 MoE layers take ~5.6 ms (gate+up ~80 us + down ~59 us per layer), the 248K-row vocabulary head 1.2 ms (~330 GB/s), the hyper-connection kernels ~1.6 ms. Real routing puts ~20 distinct experts in a 4-token window (61% of 32), and the window kernel already gets that reuse through the cache (140 us/layer, against 131 us when all rows share their experts and 187 us when none do), so an expert-deduplicating kernel would save only a few us per layer. The pass reads ~3.5 GB, a ~10.6 ms floor at the ~330 GB/s this chip sustains; it runs in ~14.5 ms.
+
 ### Claude Code: first request of a session in ~2 s (was 8-15 s)
 
 Within a session every turn reuses the prompt cache, but each new session started with 8-15 s of prefill. Rendering the requests oMLX actually receives showed why: of the ~15-20K-token opening prompt, Claude Code puts per-session text early (the per-project memory path in the system prompt, then a second system message after the user turn that starts with the working directory and lists MCP connection state that changes with server start-up timing), so everything after it was unique to one session. `patches/omlx-anthropic-cache-friendly.patch` (`OMLX_ANTHROPIC_CACHE_FRIENDLY=1`) moves those sections (`# Memory`, the working-directory part of `# Environment`, `gitStatus:`, MCP connection-state paragraphs, `# MCP Server Instructions`) to the start of the first user message as a `<system-reminder>`, sorts the deferred-tool name list, and places the opening system messages before the user turn. The system prefix is then identical across sessions and oMLX restores it exactly: a new session in a new folder re-prefills ~950 tokens instead of 6.7-11K, and its first reply comes in 1.9 s. A real bug-fix task went from 28-31 s to 19 s end to end.

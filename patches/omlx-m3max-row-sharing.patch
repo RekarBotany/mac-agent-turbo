@@ -1,0 +1,13 @@
+diff --git a/omlx/patches/row_exact_qmv.py b/omlx/patches/row_exact_qmv.py
+index ac4ef04..d5d6dee 100644
+--- a/omlx/patches/row_exact_qmv.py
++++ b/omlx/patches/row_exact_qmv.py
+@@ -43,7 +43,7 @@ _RPS = 4
+ # many tiles every row gets its own threadgroups (rows of a tile are adjacent
+ # in the grid and hit cache); wider outputs (the vocabulary head) share each
+ # weight pass between rows, up to this many per-lane input values.
+-_SHARED_ROWS_MIN_TILES = 2048
++_SHARED_ROWS_MIN_TILES = 256  # M3 Max (40-core): sharing a weight pass wins from 2048 output columns
+ _ROW_VALUES_BUDGET = 32
+ # Padding a partial row tile pays for large 8-bit weight streams. Smaller
+ # matrices and 4/5/6-bit unpackers are faster with the existing divisor tile.
