@@ -170,7 +170,7 @@ Several agents or subagents at once share the GPU. Distinct code prompts, 400 to
 | 4 | 184 tok/s | 48 tok/s |
 | 8 | 213 tok/s | 28 tok/s |
 
-oMLX keeps MTP on for two streams and parks it from four up (its controller measured plain batched decoding faster there: verifying drafts for several sequences multiplies the expert rows each step reads). A single agent gets the full speed; parallel subagents trade per-stream speed for ~1.2-1.6x total throughput.
+oMLX keeps MTP on for two streams and parks it from four up (its controller measured plain batched decoding faster there: verifying drafts for several sequences multiplies the expert rows each step reads). A single agent gets the full speed; parallel subagents trade per-stream speed for ~1.2-1.6x total throughput. Forcing MTP to stay on measured slower (8 streams: 191-203 vs 230-238 tok/s total with the controller parking it), so the controller's choice stands.
 
 ### Upstream oMLX moves fast
 
