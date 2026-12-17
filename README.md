@@ -183,6 +183,10 @@ Several agents or subagents at once share the GPU. Distinct code prompts, 400 to
 
 oMLX keeps MTP on for two streams and parks it from four up (its controller measured plain batched decoding faster there: verifying drafts for several sequences multiplies the expert rows each step reads). A single agent gets the full speed; parallel subagents trade per-stream speed for ~1.2-1.6x total throughput. Forcing MTP to stay on measured slower (8 streams: 191-203 vs 230-238 tok/s total with the controller parking it), so the controller's choice stands.
 
+### Where an agent turn's time goes
+
+A `claude-qwen -p` bug-fix task (5 model turns, 22 s end to end) spent ~8 s prefilling and ~8 s generating: each turn adds a tool result and the previous reply (0.8-3.3K tokens) to a ~20K-token cached context, prefilled at ~850-950 tok/s, against ~2,000 tok/s for one long cold prompt (more tokens per expert per launch). A Metal System Trace of a 1,060-token turn on a 15.5K-token context: the GPU is busy 92% of the prefill (so host overhead is small), with the routed-expert GEMMs at ~8 TFLOPS (4.3 + 2.3 ms per layer, ~30%), the dense projections ~11 TFLOPS, and the 10 sparse-attention (QSA) layers ~12 ms each (~14%: top-512 keys per query gathered from the whole context). Two costs remain above the hardware: the QSA prefill kernel, and re-prefilling the model's previous reply every turn (oMLX stores a hybrid model's state at the end of the prompt, not after the generated tokens, because speculative decoding leaves the live recurrent state off the emitted count).
+
 ### Agent edits: copying is already fast
 
 When an agent rewrites a file with a few changes, most of the output repeats the prompt. oMLX drafts those tokens by copying from the context and verifies up to 16 at once (`omlx/patches/mlx_lm_mtp/context_copy.py`), so a whole-file edit decodes at ~210 tok/s, against ~135 tok/s for fresh code (3 edits of 150-200-line Python files, 1,760-2,190 output tokens each, `qwen4`, greedy):
