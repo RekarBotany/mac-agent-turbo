@@ -86,6 +86,10 @@ oMLX's verify kernels give every row of a speculative window the exact arithmeti
 
 To see the verify pass per kernel, `patches/mlx-0.32.5-profile-labels.patch` adds `MLX_PROFILE_LABELS=1` to MLX: each command buffer is labelled with the ops it carries (custom kernels by name, plus output shapes). Run with `MLX_MAX_OPS_PER_BUFFER=0` and a Metal System Trace (`xcrun xctrace record --template 'Metal System Trace' --attach PID`), every GPU interval is one op. For a 4-token verify window: the 40 MoE layers take ~5.6 ms (gate+up ~80 us + down ~59 us per layer), the 248K-row vocabulary head 1.2 ms (~330 GB/s), the hyper-connection kernels ~1.6 ms. Real routing puts ~20 distinct experts in a 4-token window (61% of 32), and the window kernel already gets that reuse through the cache (140 us/layer, against 131 us when all rows share their experts and 187 us when none do), so an expert-deduplicating kernel would save only a few us per layer. The pass reads ~3.5 GB, a ~10.6 ms floor at the ~330 GB/s this chip sustains; it runs in ~14.5 ms.
 
+### Abliteration does not cost MTP acceptance
+
+Huihui's abliterated checkpoint also changes the MTP head (dequantized weights differ from stock by 0.9-1.75%, against ~0.1% quantization noise on untouched layers), and keeps it consistent with the edited backbone: on the 12-prompt mix the stock and abliterated oQ8e models accept the same share of drafts (tokens per cycle 2.34 vs 2.32; first draft position 73.6% vs 74.7%) at the same speed. Re-training the MTP head on the abliterated backbone would not buy anything.
+
 ### Prefill is compute-bound
 
 A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096-token prefill chunk shows the routed-expert `gather_qmm` (gate+up 11.3 ms, down 6.9 ms per layer-chunk) running at ~10-12 TFLOPS, close to what this GPU sustains, so the knobs that look tempting do not move it: prefill chunk 2,048 / 4,096 / 8,192 tokens and a resident (not SSD-mapped) PLE table all landed within 2%. The remaining prefill lever is oMLX's ANE (Neural Engine) hybrid prefill, which the macOS 27.2 beta shared-event limit blocks (see above).
