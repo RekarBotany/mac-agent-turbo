@@ -51,6 +51,20 @@ Then use it from any of these (all against the same local server):
 | Browser chat | `http://127.0.0.1:11435/admin/chat` (admin key `local-qwen`) |
 | Any OpenAI / Anthropic client | base URL `http://127.0.0.1:11435/v1` (Anthropic: without `/v1`), model `qwen4` |
 
+### Head-to-head on the same Mac: MTPLX
+
+[MTPLX](https://github.com/youssofal/MTPLX) (3.1.0, custom C++/Metal engine, DFlash2 block drafter) is the other fast Qwen4-35B-A3B runtime for Macs. Both ran on this M3 Max one at a time (the other server stopped), through the same Anthropic Messages client, greedy, thinking off, same 12 prompts; then the same 5 Claude Code tasks with the same launcher settings:
+
+| | this repo `qwen4-fast` (25 GB) | this repo `qwen4` 6-bit (31 GB) | MTPLX Optimized-Speed (26 GiB) |
+|---|---|---|---|
+| code | 144 tok/s | 134 | **149** |
+| prose | **109** | 100 | 97 |
+| Arabic / Kurdish / French | **102** | 93 | 68 |
+| HumanEval (164, greedy) | 91.5% | **93.3%** | 91.5% |
+| 5 Claude Code tasks, end to end | | **119 s**, 5/5 | 261 s, 5/5 |
+
+Decode is close (its drafter is a little faster on code and much slower outside English, as the same DFlash2 drafter was in oMLX). The agent gap is the prompt cache: MTPLX re-prefilled Claude Code's ~18K-token opening prompt at every new session (first requests took 17-29 s even for 150-250-token answers), while this repo's server resumes it in ~3 s and also skips re-reading each previous reply. Notes: on the macOS 27.2 beta, MTPLX's stock MLX 0.32.2 fails to start ("Failed to create Metal shared event"), so it ran with the same shared-event patch this repo applies, built for 0.32.2; the Mac was busier than for the other tables in this README (both sides measured under the same conditions, alternating).
+
 ### Which agent works best on local Qwen4
 
 Five small but real tasks (fix four bugs across two files, implement a spec from 17 tests, rename a function across a package, write a log-summary script, fix a JavaScript bug), each run once per agent with no human input, judged by the original tests (restored before judging so an agent cannot pass by editing them). Same server, same `qwen4` model, GPU otherwise idle:
