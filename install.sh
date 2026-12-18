@@ -95,6 +95,7 @@ patch_omlx() {
   apply_patch omlx-skip-namespace-tools.patch
   apply_patch omlx-mtp-draft-vocab.patch
   apply_patch omlx-anthropic-cache-friendly.patch
+  apply_patch omlx-reply-tail.patch
   # verify-kernel tiling measured on a 40-core M3 Max; other chips keep oMLX's own value
   if [[ "$(sysctl -n machdep.cpu.brand_string)" == "Apple M3 Max" ]]; then
     apply_patch omlx-m3max-row-sharing.patch
@@ -183,6 +184,7 @@ build_variants() {
 server_env() {
   cat <<EOF
 OMLX_ANTHROPIC_CACHE_FRIENDLY=1
+OMLX_REPLY_TAIL=1
 OMLX_SKIP_NAMESPACE_TOOLS=1
 OMLX_MTP_DRAFT_VOCAB=$REPO/data/qwen4-draft-vocab.txt
 OMLX_MTP_DRAFT_VOCAB_N=60000

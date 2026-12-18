@@ -1,0 +1,59 @@
+diff --git a/omlx/scheduler.py b/omlx/scheduler.py
+index ec38c16..dbd607a 100644
+--- a/omlx/scheduler.py
++++ b/omlx/scheduler.py
+@@ -13,6 +13,7 @@ The scheduler follows vLLM's design with:
+ 
+ import concurrent.futures
+ import copy
++import os
+ import gc
+ import importlib
+ import inspect
+@@ -10624,6 +10625,12 @@ class Scheduler:
+             )
+             return None
+ 
++    _REPLY_TAIL = os.environ.get("OMLX_REPLY_TAIL") == "1"
++
++    def _ends_in_tool_call(self, request: Request) -> bool:
++        output = request.output_token_ids
++        return bool(output) and "</tool_call>" in self.tokenizer.decode(list(output[-12:]))
++
+     def _capture_finished_boundary_snapshot(
+         self, request: Request, cache: list[Any]
+     ) -> None:
+@@ -10639,10 +10646,17 @@ class Scheduler:
+             else len(request.prompt_token_ids)
+         )
+         block_size = self.config.paged_cache_block_size
++        # An agent sends a tool-call reply back verbatim, generation prompt and
++        # reasoning included, so the next turn resumes from a tail after the reply.
++        reply_tail = (
++            self._REPLY_TAIL
++            and token_count == request.num_tokens
++            and self._ends_in_tool_call(request)
++        )
+         if (
+             block_size <= 0
+             or token_count <= 0
+-            or token_count % block_size
++            or (token_count % block_size and not reply_tail)
+             or not self._detect_boundary_snapshot_need()
+         ):
+             return
+@@ -10660,11 +10674,13 @@ class Scheduler:
+         ]
+         if not offsets or any(offset != token_count for offset in offsets):
+             return
++        if reply_tail:
++            request.generation_prompt_persists = True
+         self._on_prefill_boundary_snapshot(
+             request.request_id,
+             cache,
+             token_count,
+-            source="completion",
++            source=_TAIL_SNAPSHOT_SOURCE if reply_tail else "completion",
+             snapshot_block_size=self._boundary_snapshot_block_size(request, token_count),
+         )
+ 
