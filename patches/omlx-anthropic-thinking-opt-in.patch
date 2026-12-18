@@ -1,8 +1,8 @@
 diff --git a/omlx/server.py b/omlx/server.py
-index ce8eea5..5cd77b6 100644
+index ce8eea5..d73b16b 100644
 --- a/omlx/server.py
 +++ b/omlx/server.py
-@@ -8149,6 +8149,16 @@ async def _prepare_anthropic_prompt(
+@@ -8149,6 +8149,22 @@ async def _prepare_anthropic_prompt(
                  in MINIMAX_M3_MODEL_TYPES
              ):
                  merged_ct_kwargs.setdefault("thinking_mode", "adaptive")
@@ -15,7 +15,13 @@ index ce8eea5..5cd77b6 100644
 +        # effort then has nothing to set; templates such as Qwen4's reject both together.
 +        merged_ct_kwargs["enable_thinking"] = False
 +        if "reasoning_effort" not in forced_keys:
-+            merged_ct_kwargs.pop("reasoning_effort", None)
++            # Keep a model's own default effort: templates without an off switch
++            # (Muse Glimmer) otherwise fall back to their highest effort.
++            default_effort = (ms.chat_template_kwargs or {}).get("reasoning_effort") if ms else None
++            if default_effort is None:
++                merged_ct_kwargs.pop("reasoning_effort", None)
++            else:
++                merged_ct_kwargs["reasoning_effort"] = default_effort
  
      logger.debug(
          f"Tool result truncation config: max_tokens={max_tool_result_tokens}, "

@@ -5,6 +5,8 @@
 #   ./install.sh                         # everything, defaults below
 #   VARIANTS=q6,fast,q8 ./install.sh     # also build the 4/6/8 mix and serve the 8-bit source
 #   VARIANTS=q4 ./install.sh             # 4-bit only (the default on 32-47 GB Macs)
+#   VARIANTS=q6,glimmer ./install.sh     # also Meta's Muse Glimmer 1.5 30B (alias glimmer, launcher claude-glimmer)
+#   VARIANTS=glimmer ./install.sh        # add Glimmer to an existing install
 #   MODEL_SRC=/path/to/oQ8e ./install.sh # reuse an already downloaded 8-bit checkpoint
 #
 # Re-running is safe: finished steps are skipped.
@@ -15,7 +17,7 @@ PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"       # oMLX source, venv and build fi
 MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
 PORT="${PORT:-11435}"
 API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
-VARIANTS="${VARIANTS:-}"                         # q6 (6-bit), fast (4/6/8 mix), q4 (4-bit), q8 (8-bit source); default by memory
+VARIANTS="${VARIANTS:-}"                         # q6 (6-bit), fast (4/6/8 mix), q4 (4-bit), q8 (8-bit source), glimmer (Muse Glimmer 1.5); default by memory
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
 LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
@@ -34,15 +36,24 @@ IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5
 # DFlash2 block drafter for Qwen4-35B-A3B (Apache-2.0), pinned to the revision measured in the README.
 DRAFTER_REPO="incoai/Qwen4-35B-A3B-DFlash2"
 DRAFTER_REV="c5a9152602aa9af9165e518f1df3aa09688217fe"
+# Meta's Muse Glimmer 1.5 (dense 30B, Apache-2.0): a community oQ4e build made with oMLX's quantizer, and Meta's
+# DFlash-2 drafter. Both pinned to the revisions measured in the README.
+GLIMMER_REPO="avi0n/Muse-Glimmer-1.5-30B-oQ4e"
+GLIMMER_REV="75a6a47b32421a5a3f1486032d15c6066a09437c"
+GLIMMER_NAME="Muse-Glimmer-1.5-30B-oQ4e"
+GLIMMER_DRAFTER_REPO="meta-models/Muse-Glimmer-1.5-30B-assistant"
+GLIMMER_DRAFTER_REV="f8417c127ef82fd30337acd210ea2a89c9f9f65c"
 
 OMLX="$PREFIX/omlx"
 PY="$OMLX/.venv/bin/python"
 BASE="http://127.0.0.1:$PORT"
 DRAFTER_DIR="$PREFIX/drafters/Qwen4-35B-A3B-DFlash2"   # outside $MODELS so it is not listed as a model
+GLIMMER_DRAFTER_DIR="$PREFIX/drafters/Muse-Glimmer-1.5-30B-assistant"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has_variant() { [[ ",$VARIANTS," == *",$1,"* ]]; }
+has_qwen() { has_variant q6 || has_variant fast || has_variant q4 || has_variant q8; }
 
 check_system() {
   say "Checking the Mac"
@@ -139,6 +150,7 @@ fix_mlx_events() {
 }
 
 get_model() {
+  has_qwen || return 0
   say "Getting the 8-bit checkpoint"
   mkdir -p "$MODELS"
   if [[ -n "$MODEL_SRC" ]]; then
@@ -153,6 +165,7 @@ get_model() {
 }
 
 get_drafter() {
+  has_qwen || return 0
   [[ "$DRAFTER" == "mtp" ]] && return 0
   [[ "$DRAFTER" == "dflash2" ]] || die "DRAFTER must be dflash2 or mtp, not $DRAFTER"
   say "Getting the DFlash2 drafter (0.79 GB)"
@@ -160,6 +173,16 @@ get_drafter() {
   "$OMLX/.venv/bin/hf" download "$DRAFTER_REPO" --revision "$DRAFTER_REV" --local-dir "$DRAFTER_DIR" >/dev/null
   [[ -f "$DRAFTER_DIR/model.safetensors" ]] || die "drafter download failed"
   echo "drafter: $DRAFTER_DIR"
+}
+
+get_glimmer() {
+  has_variant glimmer || return 0
+  say "Getting Muse Glimmer 1.5 (19 GB) and its DFlash-2 drafter (5.2 GB)"
+  mkdir -p "$MODELS" "$GLIMMER_DRAFTER_DIR"
+  "$OMLX/.venv/bin/hf" download "$GLIMMER_REPO" --revision "$GLIMMER_REV" --local-dir "$MODELS/$GLIMMER_NAME" --exclude '*.py' >/dev/null
+  "$OMLX/.venv/bin/hf" download "$GLIMMER_DRAFTER_REPO" --revision "$GLIMMER_DRAFTER_REV" --local-dir "$GLIMMER_DRAFTER_DIR" --exclude '*.py' >/dev/null
+  [[ -f "$MODELS/$GLIMMER_NAME/model.safetensors.index.json" && -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer download failed"
+  echo "glimmer: $MODELS/$GLIMMER_NAME"
 }
 
 build_variants() {
@@ -266,6 +289,12 @@ configure_models() {
   if [[ "$DRAFTER" == "dflash2" ]]; then
     common="\"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$DRAFTER_DIR\", \"qwen4_ple_ssd_offload\": true"
   fi
+  if has_variant glimmer; then
+    # low (HumanEval 97.0% measured at low): Claude Code side requests and clients that send no effort reason briefly instead of at the template default xhigh
+    set_model "$GLIMMER_NAME" "{\"model_alias\": \"glimmer\", \"is_default\": $(has_qwen && echo false || echo true), \"is_pinned\": false, \"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$GLIMMER_DRAFTER_DIR\", \"chat_template_kwargs\": {\"reasoning_effort\": \"low\"}}"
+    echo "glimmer -> $GLIMMER_NAME"
+  fi
+  has_qwen || return 0
   local default=""
   if has_variant q6; then default="$Q6_NAME"; elif has_variant fast; then default="$FAST_NAME"
   elif has_variant q4; then default="$Q4_NAME"; else default="$SRC_NAME"; fi
@@ -289,6 +318,11 @@ install_launchers() {
   sed "s#127.0.0.1:11435#127.0.0.1:$PORT#g; s#com.rekar.qwen4-omlx#$LABEL#g" "$REPO/examples/claude-qwen" > "$HOME/.local/bin/claude-qwen"
   chmod +x "$HOME/.local/bin/claude-qwen"
   echo "claude-qwen -> ~/.local/bin/claude-qwen"
+  if has_variant glimmer; then
+    perl -pe 's/(=|--model )qwen4(?![-\w])/${1}glimmer/g' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-glimmer"
+    chmod +x "$HOME/.local/bin/claude-glimmer"
+    echo "claude-glimmer -> ~/.local/bin/claude-glimmer"
+  fi
   mkdir -p "$HOME/.codex"
   if [[ ! -f "$HOME/.codex/qwen.config.toml" ]]; then
     cat > "$HOME/.codex/qwen.config.toml" <<EOF
@@ -320,7 +354,8 @@ EOF
     {"name": "qwen4", "context_limit": 262144},
     {"name": "qwen4-fast", "context_limit": 262144},
     {"name": "qwen4-q8", "context_limit": 262144},
-    {"name": "qwen4-q4", "context_limit": 262144}
+    {"name": "qwen4-q4", "context_limit": 262144},
+    {"name": "glimmer", "context_limit": 262144}
   ],
   "supports_streaming": true,
   "requires_auth": false
@@ -333,24 +368,27 @@ smoke_test() {
   say "Smoke test"
   local t0 t1 out
   t0=$("$PY" -c 'import time; print(time.time())')
-  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "qwen4",
+  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "'"$(has_qwen && echo qwen4 || echo glimmer)"'",
     "messages": [{"role": "user", "content": "Write a Python function that checks whether a number is prime, with a docstring."}],
     "max_tokens": 300, "temperature": 0, "chat_template_kwargs": {"enable_thinking": false}}') || die "chat request failed"
   t1=$("$PY" -c 'import time; print(time.time())')
   "$PY" -c "import json, sys; d = json.loads(sys.argv[1]); u = d['usage']; print(f\"{u['completion_tokens']} tokens in {float(sys.argv[3]) - float(sys.argv[2]):.1f}s (includes load/prefill), {u.get('generation_tokens_per_second', 0):.0f} tok/s decode\")" "$out" "$t0" "$t1"
   echo
-  echo "Done. Try: claude-qwen   |   codex --profile qwen   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
+  local launchers="claude-qwen   |   codex --profile qwen"
+  has_variant glimmer && launchers="$launchers   |   claude-glimmer"
+  has_qwen || launchers="claude-glimmer   |   codex --profile qwen -m glimmer"
+  echo "Done. Try: $launchers   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
 }
 
 warm_caches() {  # one short request per agent, so its opening prompt is cached before the first real session
   say "Caching the Claude Code and Codex opening prompts"
   local dir; dir=$(mktemp -d)
   limited() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS has no timeout(1)
-  if command -v claude >/dev/null; then
+  if command -v claude >/dev/null && has_qwen; then
     if (cd "$dir" && limited 300 "$HOME/.local/bin/claude-qwen" -p "Reply with just OK." </dev/null >/dev/null 2>&1); then
       echo "claude-qwen: cached"; else echo "claude-qwen: skipped (the first session will take ~20 s instead)"; fi
   fi
-  if command -v codex >/dev/null; then
+  if command -v codex >/dev/null && has_qwen; then
     if (cd "$dir" && limited 300 codex exec --profile qwen --skip-git-repo-check "Reply with just OK." </dev/null >/dev/null 2>&1); then
       echo "codex: cached"; else echo "codex: skipped (the first session will take ~11 s instead)"; fi
   fi
@@ -363,6 +401,7 @@ patch_omlx
 fix_mlx_events
 get_model
 get_drafter
+get_glimmer
 build_variants
 start_server
 configure_models
