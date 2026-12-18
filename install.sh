@@ -340,6 +340,21 @@ smoke_test() {
   echo "Done. Try: claude-qwen   |   codex --profile qwen   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
 }
 
+warm_caches() {  # one short request per agent, so its opening prompt is cached before the first real session
+  say "Caching the Claude Code and Codex opening prompts"
+  local dir; dir=$(mktemp -d)
+  limited() { perl -e 'alarm shift; exec @ARGV' "$@"; }   # macOS has no timeout(1)
+  if command -v claude >/dev/null; then
+    if (cd "$dir" && limited 300 "$HOME/.local/bin/claude-qwen" -p "Reply with just OK." </dev/null >/dev/null 2>&1); then
+      echo "claude-qwen: cached"; else echo "claude-qwen: skipped (the first session will take ~20 s instead)"; fi
+  fi
+  if command -v codex >/dev/null; then
+    if (cd "$dir" && limited 300 codex exec --profile qwen --skip-git-repo-check "Reply with just OK." </dev/null >/dev/null 2>&1); then
+      echo "codex: cached"; else echo "codex: skipped (the first session will take ~11 s instead)"; fi
+  fi
+  rm -rf "$dir"
+}
+
 check_system
 install_omlx
 patch_omlx
@@ -351,3 +366,4 @@ start_server
 configure_models
 install_launchers
 smoke_test
+warm_caches
