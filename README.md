@@ -182,7 +182,7 @@ All three builds are served side by side (oMLX `model_alias`). The default is th
 | **`qwen4` (oQ6w, default)** | 128.8 | 98.4 | 93.6 | ppl equal (code -0.2%, prose -0.1%) |
 | `qwen4-q8` (oQ8e) | 115.1 | 83.3 | 80.5 | reference |
 
-The 4-bit build (`VARIANTS=q4`, alias `qwen4-q4` next to a bigger default) is for 32-47 GB Macs. Measured back to back against `qwen4` on the M3 Max: code 149.5 vs 140.0 tok/s, prose 109.1 vs 108.0, multilingual 113.7 vs 101.8, at 20.1 GB instead of 30.8 GB.
+The 4-bit build (`VARIANTS=q4`, alias `qwen4-q4` next to a bigger default) is for 32-47 GB Macs. Measured back to back against `qwen4` on the M3 Max: code 149.5 vs 140.0 tok/s, prose 109.1 vs 108.0, multilingual 113.7 vs 101.8, at 20.1 GB instead of 30.8 GB. Rebuilt with the installer's tool (210 s, 13.6 GB peak) and served alone on the M3 Max, the 4-bit build with the default DFlash2 drafter runs 163-165 tok/s on the 600-token code answer (MTP head: 129-136), and on the 12-prompt mix 158-159 / 107-108 / 101-107 tok/s for code / prose / multilingual (MTP head: 133-135 / 104-105 / 110-112). On this build DFlash2 gains ~20% on code, ties on prose and is ~6% slower on Arabic/Kurdish/French; HumanEval stays 145/164 with either drafter.
 
 HumanEval (all 164 problems, greedy, thinking off, oMLX's own prompt, extraction and grading in `omlx/eval/humaneval.py`) agrees with the perplexity numbers:
 
