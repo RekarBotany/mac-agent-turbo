@@ -194,6 +194,8 @@ EOF
 start_server() {
   local args=(serve --model-dir "$MODELS" --base-path "$HOME/.omlx" --host 127.0.0.1 --port "$PORT"
               --api-key "$API_KEY" --paged-ssd-cache-max-size 20GB --log-level info)
+  # Keep recent prompt-cache blocks in RAM: each agent turn restores ~0.5 GB of them.
+  (( MEM_GB >= 64 )) && args+=(--hot-cache-max-size 8GB)
   if curl -sf "$BASE/health" >/dev/null; then
     say "A server already answers on $BASE; configuring it"
   elif [[ "$NO_LAUNCHD" == 1 ]]; then

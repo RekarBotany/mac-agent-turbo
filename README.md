@@ -194,7 +194,9 @@ The second is bigger than it looks: logging token ids on the server showed that 
 | stock | 0.83 / 1.33 s | 0.98 / 0.95 s | 1.08 / 1.18 s |
 | reply tail | 0.74 / 0.76 s | 0.78 / 0.78 s | 0.79 / 0.80 s |
 
-About 27% less wait per tool round trip (1.06 s to 0.78 s on average); every run with the patch beat every run without it.
+About 27% less wait per tool round trip (1.06 s to 0.78 s on average); every run with the patch beat every run without it. The same tails work for Codex (Responses API) and Goose-style OpenAI tool calls: each turn stores prompt + reply and the next prefills only the tool output.
+
+Each turn also restores ~0.5 GB of cache blocks; by default oMLX reads them back from its SSD cache. An 8 GB in-memory hot tier (`--hot-cache-max-size 8GB`, set by `install.sh` on 64 GB+ Macs) cut a 7-turn tool-calling replay from 5.47/5.50 s to 5.26/5.15 s of time to first token over turns 2-7 (~40 ms per turn).
 
 ### Agent edits: copying is already fast
 
