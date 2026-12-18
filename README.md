@@ -240,7 +240,7 @@ The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it
 
 ### Prefill is compute-bound
 
-A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096-token prefill chunk shows the routed-expert `gather_qmm` (gate+up 11.3 ms, down 6.9 ms per layer-chunk) running at ~10-12 TFLOPS, close to what this GPU sustains, so the knobs that look tempting do not move it: prefill chunk 2,048 / 4,096 / 8,192 tokens and a resident (not SSD-mapped) PLE table all landed within 2%. The remaining prefill lever is oMLX's ANE (Neural Engine) hybrid prefill, which the macOS 27.2 beta shared-event limit blocks (see above).
+A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096-token prefill chunk shows the routed-expert `gather_qmm` (gate+up 11.3 ms, down 6.9 ms per layer-chunk) running at ~10-12 TFLOPS, close to what this GPU sustains, so the knobs that look tempting do not move it: prefill chunk 2,048 / 4,096 / 8,192 tokens and a resident (not SSD-mapped) PLE table all landed within 2%. oMLX's ANE (Neural Engine) hybrid prefill is blocked by the macOS 27.2 beta shared-event limit (see above), but it would add little here: it splits *dense* Qwen MLPs (each layer's `mlp` with `gate_proj`/`up_proj`/`down_proj`) and the DeltaNet z projection between the ANEs and the GPU, and Qwen4-35B-A3B's MLPs are MoE blocks, so only the z projection qualifies.
 
 ### Claude Code: fast session starts
 
