@@ -51,7 +51,7 @@ Then use it from any of these (all against the same local server):
 | Browser chat | `http://127.0.0.1:11435/admin/chat` (admin key `local-qwen`) |
 | Any OpenAI / Anthropic client | base URL `http://127.0.0.1:11435/v1` (Anthropic: without `/v1`), model `qwen4` |
 
-### Head-to-head on the same Mac: MTPLX
+### Head-to-head on the same Mac: MTPLX and claude-code-local
 
 [MTPLX](https://github.com/youssofal/MTPLX) (3.1.0, custom C++/Metal engine, DFlash2 block drafter) is the other fast Qwen4-35B-A3B runtime for Macs. Both ran on this M3 Max one at a time (the other server stopped), through the same Anthropic Messages client, greedy, thinking off, same 12 prompts; then the same 5 Claude Code tasks with the same launcher settings:
 
@@ -62,6 +62,8 @@ Then use it from any of these (all against the same local server):
 | Arabic / Kurdish / French | **102** | 93 | 68 |
 | HumanEval (164, greedy) | 91.5% | **93.3%** | 91.5% |
 | 5 Claude Code tasks, end to end | | **119 s**, 5/5 | 261 s, 5/5 |
+
+[claude-code-local](https://github.com/nicedreamzapp/claude-code-local) (3.7K stars; its `qwen4` option, `mlx-community/Qwen4-35B-A3B-4bit` through mlx-vlm, no speculative decoding, thinking switched off by default) measured the same way, alone: **44 tok/s** on code, prose and multilingual alike, and the 5 Claude Code tasks in **187 s** (5/5). Run right after it, this repo took **130 s** (5/5) while its decode was still recovering (85-103 tok/s instead of ~135: the two other models, 72 GB, had pushed its SSD-mapped 23 GB embedding table out of the page cache, which refills with use). Its stock MLX also fails on the macOS 27.2 beta; it ran with this repo's patched MLX 0.32.5.
 
 Decode is close (its drafter is a little faster on code and much slower outside English, as the same DFlash2 drafter was in oMLX). The agent gap is the prompt cache: MTPLX re-prefilled Claude Code's ~18K-token opening prompt at every new session (first requests took 17-29 s even for 150-250-token answers), while this repo's server resumes it in ~3 s and also skips re-reading each previous reply. Notes: on the macOS 27.2 beta, MTPLX's stock MLX 0.32.2 fails to start ("Failed to create Metal shared event"), so it ran with the same shared-event patch this repo applies, built for 0.32.2; the Mac was busier than for the other tables in this README (both sides measured under the same conditions, alternating).
 
