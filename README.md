@@ -166,6 +166,21 @@ Ten problems fail on all of 6-bit, 8-bit and 4/6/8; those three disagree on only
 
 The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, the 6-bit default gives the same perplexity at ~12-18% more tokens per second.
 
+### DFlash2 drafter instead of MTP: faster on code, not on agent turns
+
+oMLX can replace the model's own MTP head with a DFlash2 block drafter ([incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2), 0.79 GB, a 5-layer model reading target layers 19-35, quantized to 4-bit at load; `dflash_enabled`, `dflash_draft_model`, `mtp_enabled: false`). It drafts a 4-token block in one pass. Same 6-bit model, both lossless (whole-file edits produce byte-identical output):
+
+| workload | MTP (default) | DFlash2 |
+|---|---|---|
+| 12-prompt mix, code | 133.6 / 139.6 tok/s | **153.4 / 149.1** |
+| prose | 107.0 / 110.3 | 111.1 / 110.7 |
+| Arabic/Kurdish/French | 98.6 / 90.9 | 100.2 / 101.6 |
+| whole-file edits | 212.9 / 212.4 | 215.6 / 219.8 |
+| long-context decode at 1K / 10.6K / 36K | 140 / 124 / 108 | 129 / 115 / 112 |
+| Claude Code agent tasks, decode per token (3 tasks x 2) | 122-138 | 114-134 |
+
+It accepts more tokens per cycle on code (3.1-4.3) and fewer on prose (1.4-2.2) than the MTP head, so it wins on code generation and loses on the thinking-heavy prose of agent turns. MTP stays the default; for code-only generation set the two DFlash fields on the model.
+
 ### Abliteration does not cost MTP acceptance
 
 Huihui's abliterated checkpoint also changes the MTP head (dequantized weights differ from stock by 0.9-1.75%, against ~0.1% quantization noise on untouched layers), and keeps it consistent with the edited backbone: on the 12-prompt mix the stock and abliterated oQ8e models accept the same share of drafts (tokens per cycle 2.34 vs 2.32; first draft position 73.6% vs 74.7%) at the same speed. Re-training the MTP head on the abliterated backbone would not buy anything.
