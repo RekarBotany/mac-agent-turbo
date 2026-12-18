@@ -1,0 +1,21 @@
+diff --git a/omlx/server.py b/omlx/server.py
+index ce8eea5..5cd77b6 100644
+--- a/omlx/server.py
++++ b/omlx/server.py
+@@ -8149,6 +8149,16 @@ async def _prepare_anthropic_prompt(
+                 in MINIMAX_M3_MODEL_TYPES
+             ):
+                 merged_ct_kwargs.setdefault("thinking_mode", "adaptive")
++    elif (
++        os.environ.get("OMLX_ANTHROPIC_THINKING_OPT_IN") == "1"
++        and "enable_thinking" not in forced_keys
++        and "enable_thinking" not in merged_ct_kwargs
++    ):
++        # Anthropic API: a request without `thinking` gets no extended thinking. Its
++        # effort then has nothing to set; templates such as Qwen4's reject both together.
++        merged_ct_kwargs["enable_thinking"] = False
++        if "reasoning_effort" not in forced_keys:
++            merged_ct_kwargs.pop("reasoning_effort", None)
+ 
+     logger.debug(
+         f"Tool result truncation config: max_tokens={max_tool_result_tokens}, "

@@ -289,6 +289,10 @@ Claude Code 2.1.337 sends its first request before all MCP servers have connecte
 
 With no MCP servers, or servers that connect before the first request (`claude-qwen --strict-mcp-config` turns them off), the MCP text is the same in every session, and a session in a new folder re-prefills only its ~800 per-directory tokens.
 
+### Claude Code's side requests: no thinking unless asked
+
+Interactive Claude Code sends a session-title request next to the first message of every session: no tools, a JSON schema for the title, `output_config.effort: high`, and no `thinking` field. In the Anthropic API a request without `thinking` gets no extended thinking, but oMLX kept Qwen4's template default, so the title request reasoned for 84-196 tokens (1.6-3.1 s) while sharing the GPU with the first real turn. `patches/omlx-anthropic-thinking-opt-in.patch` (`OMLX_ANTHROPIC_THINKING_OPT_IN=1`) turns thinking off for Anthropic requests without a `thinking` field and drops their effort setting (Qwen4's template rejects `enable_thinking=false` together with `reasoning_effort=high`, and oMLX then fell back to thinking). The title request now takes 0.46-0.51 s (5-6 tokens) and still returns valid JSON. Claude Code's main requests always send `thinking: {type: adaptive}` and keep thinking; the 5 agent tasks pass as before.
+
 ### Pruned draft vocabulary (lossless, +7.6% on code)
 
 oMLX drafts with a 3-bit copy of the 248K-row output head and re-scores its top 64 candidates exactly. `patches/omlx-mtp-draft-vocab.patch` lets that coarse head cover only a list of likely tokens (`OMLX_MTP_DRAFT_VOCAB=data/qwen4-draft-vocab.txt OMLX_MTP_DRAFT_VOCAB_N=60000`, 4 bits): 61 MB read per draft step instead of 207 MB. The target model still verifies every draft against the full vocabulary, so outputs are unchanged (checked byte for byte with greedy decoding).
