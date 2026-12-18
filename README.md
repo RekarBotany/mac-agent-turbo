@@ -7,8 +7,13 @@ Run Qwen4-35B-A3B on an Apple Silicon Mac at Claude-Code-usable speed: one insta
 Real time, not sped up: `tools/demo_stream.py` against the installed server, captured with `tools/make_cast.py` and rendered by [termtosvg](https://github.com/nbedos/termtosvg).
 
 <picture>
+  <source media="(prefers-color-scheme: dark)" srcset="bench/h2h-dark.png">
+  <img alt="Same M3 Max, each server alone. Code: this repo 151 tok/s, MTPLX 142, claude-code-local 44. English prose: 111, 91, 44. Arabic/Kurdish/French: 102, 64, 46. Five Claude Code tasks: 119 s, 261 s, 187 s." src="bench/h2h-light.png">
+</picture>
+
+<picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/speed-dark.png">
-  <img alt="Decode speed on code: llama.cpp plain 55, with MTP 81, with this repo's patches 108, oMLX 8-bit with adaptive MTP 136, plus 6-bit and pruned draft vocabulary 143, plus 4-bit expert gate/up 150 tokens per second" src="bench/speed-light.png">
+  <img alt="Decode speed on code: llama.cpp plain 55, with MTP 81, with this repo's patches 108, oMLX 8-bit with adaptive MTP 136, plus 6-bit and pruned draft vocabulary 143, plus the DFlash2 block drafter 153 (default), plus 4-bit expert gate/up 179 tokens per second" src="bench/speed-light.png">
 </picture>
 
 | on a MacBook Pro M3 Max (40-core GPU, 128 GB) | |
@@ -55,15 +60,15 @@ Then use it from any of these (all against the same local server):
 
 [MTPLX](https://github.com/youssofal/MTPLX) (3.1.0, custom C++/Metal engine, DFlash2 block drafter) is the other fast Qwen4-35B-A3B runtime for Macs; [claude-code-local](https://github.com/nicedreamzapp/claude-code-local) (its `qwen4` option: `mlx-community/Qwen4-35B-A3B-4bit` through mlx-vlm, no speculative decoding, thinking off by default) is the most-starred "Claude Code on a local model" project. Each server ran alone on this M3 Max (the others stopped), through the same Anthropic Messages client, greedy, thinking off, same 12 prompts; then the same 5 Claude Code tasks with the same launcher settings:
 
-| | this repo, `qwen4` 6-bit (31 GB) + DFlash2 | MTPLX Optimized-Speed (26 GiB) | claude-code-local, 4-bit |
-|---|---|---|---|
-| code | **146-154 tok/s** | 141 | 44 |
-| prose | **111-114** | 91 | 44 |
-| Arabic / Kurdish / French | **101-106** | 64 | 46 |
-| HumanEval (164, greedy) | **93.3%** | 91.5% | |
-| 5 Claude Code tasks, end to end | **100-131 s** (5 runs, 5/5 each) | 261 s, 5/5 | 187 s, 5/5 |
+| | this repo, `qwen4` 6-bit (31 GB) | this repo, `qwen4-fast` (25 GB) | MTPLX Optimized-Speed (26 GiB) | claude-code-local, 4-bit |
+|---|---|---|---|---|
+| code | 146-154 tok/s | **160-169** | 141 | 44 |
+| prose | 111-114 | **115-117** | 91 | 44 |
+| Arabic / Kurdish / French | 101-106 | **105-112** | 64 | 46 |
+| HumanEval (164, greedy) | **93.3%** | 91.5% | 91.5% | |
+| 5 Claude Code tasks, end to end | **100-131 s** (5 runs, 5/5 each) | 103-155 s (6 runs, 5/5 each) | 261 s, 5/5 | 187 s, 5/5 |
 
-MTPLX and this repo were measured back to back on the evening of 2026-12-18 (three rounds each, MTPLX's spread under 1 tok/s); claude-code-local the same afternoon. Earlier that afternoon, on a busier Mac, MTPLX measured 149 / 97 / 68 and this repo, then still on the MTP head, 134 / 100 / 93.
+MTPLX and this repo's `qwen4` were measured back to back on the evening of 2026-12-18 (three rounds each, MTPLX's spread under 1 tok/s); `qwen4-fast` an hour later, loaded alone and warm; claude-code-local the same afternoon. Both builds use the DFlash2 drafter. Charts: `tools/h2h_chart.py` (medians) and `tools/speed_chart.py`. Earlier that afternoon, on a busier Mac, MTPLX measured 149 / 97 / 68 and this repo, then still on the MTP head, 134 / 100 / 93.
 
 Decode: with the same DFlash2 drafter MTPLX uses, this repo is ahead in every category, most outside English (MTPLX's cause there was not measured). The agent gap is the prompt cache: MTPLX re-prefilled Claude Code's ~18K-token opening prompt at every new session (first requests took 17-29 s even for 150-250-token answers), while this repo's server resumes it in ~3 s and also skips re-reading each previous reply. claude-code-local keeps a prompt cache too, but decodes at a third of the speed.
 
