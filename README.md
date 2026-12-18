@@ -2,9 +2,9 @@
 
 Run Qwen4-35B-A3B on an Apple Silicon Mac at Claude-Code-usable speed: one installer, measured end to end, every patch and tool included.
 
-<img alt="Terminal recording: the local server streams a Python merge_intervals function with tests, 457 tokens in 3.1 s, 146 tokens per second, first token 0.12 s" src="bench/demo.svg" width="760">
+<img alt="Replay of a real Claude Code run on the local model: it reads three files, finds four bugs, edits cart.py and pricing.py, runs pytest, 5 passed, done in 18.7 seconds" src="bench/agent-demo.svg" width="760">
 
-Real time, not sped up: `tools/demo_stream.py` against the installed server, captured with `tools/make_cast.py` and rendered by [termtosvg](https://github.com/nbedos/termtosvg).
+Claude Code fixing four bugs across two files on the local model, 18.7 s end to end. A replay of a real `claude-qwen -p` run: tool calls and results appear at the times they happened (`tools/agent_replay.py` stamps Claude Code's `stream-json` events and renders them with [termtosvg](https://github.com/nbedos/termtosvg)); text is typed out at the model's decode speed so it ends when it really ended.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/h2h-dark.png">
@@ -23,6 +23,10 @@ Real time, not sped up: `tools/demo_stream.py` against the installed server, cap
 | memory | 31 GB resident for the 6-bit default; 25 GB (4/6/8) and 20 GB (4-bit) builds for 48 GB and 32-36 GB Macs |
 | Claude Code | same-folder session starts in 3-4.5 s; each tool round trip waits ~27% less (the previous reply is never re-prefilled); Claude Code, Codex and Goose all solve the agent test set |
 | setup | `./install.sh` |
+
+<img alt="Terminal recording: the local server streams a Python merge_intervals function with tests, 457 tokens in 3.1 s, 146 tokens per second, first token 0.12 s" src="bench/demo.svg" width="760">
+
+Raw decode, real time, not sped up: `tools/demo_stream.py` against the installed server, captured with `tools/make_cast.py` and rendered by [termtosvg](https://github.com/nbedos/termtosvg).
 
 ## Quick start
 
