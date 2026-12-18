@@ -2,6 +2,10 @@
 
 Run Qwen4-35B-A3B on an Apple Silicon Mac at Claude-Code-usable speed: one installer, measured end to end, every patch and tool included.
 
+<img alt="Terminal recording: the local server streams a Python merge_intervals function with tests, 457 tokens in 3.1 s, 146 tokens per second, first token 0.12 s" src="bench/demo.svg" width="760">
+
+Real time, not sped up: `tools/demo_stream.py` against the installed server, captured with `tools/make_cast.py` and rendered by [termtosvg](https://github.com/nbedos/termtosvg).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="bench/speed-dark.png">
   <img alt="Decode speed on code: llama.cpp plain 55, with MTP 81, with this repo's patches 108, oMLX 8-bit with adaptive MTP 136, plus 6-bit and pruned draft vocabulary 143, plus 4-bit expert gate/up 150 tokens per second" src="bench/speed-light.png">
