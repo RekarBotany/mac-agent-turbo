@@ -196,7 +196,7 @@ The second is bigger than it looks: logging token ids on the server showed that 
 
 About 27% less wait per tool round trip (1.06 s to 0.78 s on average); every run with the patch beat every run without it. The same tails work for Codex (Responses API) and Goose-style OpenAI tool calls: each turn stores prompt + reply and the next prefills only the tool output.
 
-Each turn also restores ~0.5 GB of cache blocks; by default oMLX reads them back from its SSD cache. An 8 GB in-memory hot tier (`--hot-cache-max-size 8GB`, set by `install.sh` on 64 GB+ Macs) cut a 7-turn tool-calling replay from 5.47/5.50 s to 5.26/5.15 s of time to first token over turns 2-7 (~40 ms per turn).
+Each turn also restores ~0.5 GB of cache blocks; by default oMLX reads them back from its SSD cache. An 8 GB in-memory hot tier (`--hot-cache-max-size 8GB`, set by `install.sh` on 64 GB+ Macs) cut a 7-turn tool-calling replay from 5.47/5.50 s to 5.26/5.15 s of time to first token over turns 2-7 (~40 ms per turn). With both, a later Claude Code turn is ~0.1 s of request handling (template, tokenizing ~25K tokens, cache lookup), ~0.05 s loading the restored cache, then prefill of the new tool output at ~1,100 tok/s: a 69-token tool result answers in 0.37 s, a 3,400-token file read in ~3 s. Skipping the per-layer sync in oMLX's capacity reserve changed nothing (59 vs 58 ms), so what is left is prefill compute.
 
 ### Agent edits: copying is already fast
 
