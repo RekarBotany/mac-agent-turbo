@@ -1,5 +1,5 @@
 diff --git a/omlx/api/anthropic_utils.py b/omlx/api/anthropic_utils.py
-index 230dd9d..77d2457 100644
+index 230dd9d..8faa327 100644
 --- a/omlx/api/anthropic_utils.py
 +++ b/omlx/api/anthropic_utils.py
 @@ -7,9 +7,11 @@ Handles conversion between Anthropic API format and internal oMLX format.
@@ -24,7 +24,7 @@ index 230dd9d..77d2457 100644
          return base, list(request.messages)
  
      extracted_parts: list[str] = []
-@@ -776,9 +780,177 @@ def _normalize_in_messages_system(
+@@ -776,9 +780,186 @@ def _normalize_in_messages_system(
          system_text = "\n\n".join(p for p in (base, extra) if p)
      else:
          system_text = base
@@ -58,7 +58,7 @@ index 230dd9d..77d2457 100644
 +_DEFERRED_TOOLS = "The following deferred tools are now available"
 +
 +
-+def _split_session_sections(text: str) -> tuple[str, str]:
++def _split_session_sections(text: str) -> tuple[str, str, str]:
 +    # Sections start at top-level headings (or a gitStatus: line) outside code fences.
 +    sections: list[list[str]] = [[]]
 +    in_fence = False
@@ -70,9 +70,6 @@ index 230dd9d..77d2457 100644
 +        else:
 +            sections[-1].append(line)
 +    static: list[str] = []
-+    # Per-directory sections first, then what depends on which MCP servers had
-+    # connected when the request was sent: sessions started in one directory then
-+    # share a longer cached prefix.
 +    session: list[str] = []
 +    mcp: list[str] = []
 +    for sec in sections:
@@ -110,7 +107,18 @@ index 230dd9d..77d2457 100644
 +    kept.extend(para)
 +    static = kept[:-1] if kept and kept[-1] == "" else kept
 +    out = _sort_name_runs(static)
-+    return "\n".join(out).strip("\n"), "\n".join(session + mcp).strip("\n")
++    return (
++        "\n".join(out).strip("\n"),
++        "\n".join(session).strip("\n"),
++        "\n".join(mcp).strip("\n"),
++    )
++
++
++def _session_note(per_directory: list[str], mcp: list[str]) -> str:
++    # MCP text first: it is the same in every directory once servers have connected,
++    # so a session in a new directory re-prefills only the per-directory lines.
++    parts = [p for p in mcp + per_directory if p]
++    return "<system-reminder>\n" + "\n\n".join(parts) + "\n</system-reminder>\n\n" if parts else ""
 +
 +
 +def _sort_name_runs(lines: list[str]) -> list[str]:
@@ -153,8 +161,9 @@ index 230dd9d..77d2457 100644
 +    first_assistant = next(
 +        (i for i, m in enumerate(messages) if m.role == "assistant"), len(messages)
 +    )
-+    static_base, session_parts = _split_session_sections(base)
-+    session = [session_parts] if session_parts else []
++    static_base, base_session, base_mcp = _split_session_sections(base)
++    session = [base_session]
++    mcp = [base_mcp]
 +    lead_system: list[AnthropicMessage] = []
 +    rest: list[AnthropicMessage] = []
 +    for i, msg in enumerate(messages):
@@ -162,16 +171,16 @@ index 230dd9d..77d2457 100644
 +        if text is None:
 +            rest.append(msg)
 +            continue
-+        static, sess = _split_session_sections(text)
-+        if sess:
-+            session.append(sess)
++        static, sess, sess_mcp = _split_session_sections(text)
++        session.append(sess)
++        mcp.append(sess_mcp)
 +        if static:
 +            lead_system.append(msg.model_copy(update={"content": static}))
 +    first_user = next((i for i, m in enumerate(rest) if m.role == "user"), None)
 +    if first_user is None:
 +        return base, messages
-+    if session:
-+        note = "<system-reminder>\n" + "\n\n".join(session) + "\n</system-reminder>\n\n"
++    note = _session_note(session, mcp)
++    if note:
 +        msg = rest[first_user]
 +        if isinstance(msg.content, str):
 +            content: Any = note + msg.content
@@ -184,11 +193,11 @@ index 230dd9d..77d2457 100644
 +def _move_session_sections_to_user(
 +    system_text: str, messages: list[AnthropicMessage]
 +) -> tuple[str, list[AnthropicMessage]]:
-+    static, session = _split_session_sections(system_text)
++    static, session, mcp = _split_session_sections(system_text)
++    note = _session_note([session], [mcp])
 +    first_user = next((i for i, m in enumerate(messages) if m.role == "user"), None)
-+    if not session or first_user is None:
-+        return static if first_user is not None or not session else system_text, messages
-+    note = f"<system-reminder>\n{session}\n</system-reminder>\n\n"
++    if not note or first_user is None:
++        return static if first_user is not None or not note else system_text, messages
 +    msg = messages[first_user]
 +    if isinstance(msg.content, str):
 +        new_content: Any = note + msg.content

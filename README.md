@@ -278,16 +278,16 @@ A 20K-token cold prompt reads at ~1,300-1,400 tok/s. Per-op profiling of a 4,096
 
 Within a session every turn reuses the prompt cache, but each new session started with 8-15 s of prefill. Rendering the requests oMLX actually receives showed why: of the ~15-20K-token opening prompt, Claude Code puts per-session text early (the per-project memory path in the system prompt, then a second system message after the user turn that starts with the working directory and lists MCP connection state that changes with server start-up timing), so everything after it was unique to one session. `patches/omlx-anthropic-cache-friendly.patch` (`OMLX_ANTHROPIC_CACHE_FRIENDLY=1`) moves those sections (`# Memory`, the working-directory part of `# Environment`, `gitStatus:`, MCP connection-state paragraphs, `# MCP Server Instructions`) to the start of the first user message as a `<system-reminder>`, sorts the deferred-tool name list, and places the opening system messages before the user turn. The system prefix is then identical across sessions and oMLX restores it exactly: a new session in a new folder re-prefills ~950 tokens instead of 6.7-11K, and its first reply comes in 1.9 s. A real bug-fix task went from 28-31 s to 19 s end to end.
 
-Claude Code 2.1.337 sends its first request before all MCP servers have connected, so the MCP instructions and the deferred-tool list (~1.7K tokens with ~30 servers configured) differ between sessions. The patch therefore orders the moved text with the per-directory sections first (`# Memory`, working directory, `gitStatus:`) and the MCP-dependent text last, and ends the working-directory cut at the last bullet so the tool list that follows it is sorted like the rest. oMLX resumes a hybrid model only at a 4096-token boundary or a stored tail, and stores a tail where a new prompt leaves a recent one; with the per-directory text first, that tail lands after it. Four trivial `claude-qwen -p` sessions started in one folder (end to end, including Claude Code's own start-up):
+Claude Code 2.1.337 sends its first request before all MCP servers have connected, so the MCP instructions and the deferred-tool list (~1.7K tokens with ~30 servers configured) can differ between sessions: of five sessions started in one folder, one still had a slow database server connecting, so its tools were missing from the list. The patch sorts the deferred-tool names, ends the working-directory cut at the last bullet so the tool list that follows it is sorted too, and orders the moved text with the MCP text first and the per-directory sections (`# Memory`, working directory, `gitStatus:`) last. Two sessions in different folders then render identically up to token 19,094 of 19,903 (with the per-directory text first: 16,568). oMLX resumes a hybrid model only at a 4096-token boundary or a stored tail, and stores a tail where a new prompt leaves a recent one. Measured with `claude-qwen -p` on this Mac (~30 MCP servers):
 
-| session | reused from cache | re-prefilled | time |
+| session start | reused from cache | re-prefilled | time to first token |
 |---|---|---|---|
-| before the reorder | 16,551 | ~3,400 | 5.6-6.5 s |
-| 2 (stores a tail where it leaves session 1) | 16,551 | 3,390 | 5.8 s |
-| 3 (MCP servers connected in the same order) | 19,937 | 4 | 3.0 s |
-| 4 (a different connection order) | 18,002 | 1,933 | 4.5 s |
+| any new session, before the reorder | 16,551 | ~3,400 | 2.5-2.8 s |
+| same folder, 5 sessions | 19,941-19,947 (4 of 5); 17,358 (1, a server still connecting) | 4; 2,567 | 0.2 s; 2.2 s |
+| new folder, MCP text matching a stored session | 19,101 | 816 | 1.1 s |
+| new folder, the 5 agent tasks | 16,551-19,101 | 2,424 on average (per-directory text first: 3,319) | 2.3 s on average (was 2.7 s) |
 
-A session in a new folder still re-prefills ~3.4K tokens, because the memory path in Claude Code's prompt is per project. `claude-qwen --strict-mcp-config` (no MCP servers) makes the opening prompt the same every time.
+With no MCP servers, or servers that connect before the first request (`claude-qwen --strict-mcp-config` turns them off), the MCP text is the same in every session, and a session in a new folder re-prefills only its ~800 per-directory tokens.
 
 ### Pruned draft vocabulary (lossless, +7.6% on code)
 
