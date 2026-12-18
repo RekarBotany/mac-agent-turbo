@@ -19,6 +19,7 @@ VARIANTS="${VARIANTS:-}"                         # q6 (6-bit), fast (4/6/8 mix),
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
 LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
+DRAFTER="${DRAFTER:-dflash2}"                    # dflash2 (0.79 GB block drafter, faster) or mtp (the model's own head)
 
 OMLX_GIT="https://github.com/jundot/omlx.git"
 OMLX_REF="77373c9fd207f787f75215e9900079a5dd9d6b4a"   # the commit these patches were made and measured on
@@ -30,10 +31,14 @@ Q4_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ4w-mtp"
 # Activation importance of the 8-bit model on oMLX's calibration set; collecting it needs ~40 GB and ~20 min.
 IMATRIX_URL="https://github.com/RekarBotany/qwen4-mac-turbo/releases/download/v1.1.0/imatrix8.npz"
 IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5"
+# DFlash2 block drafter for Qwen4-35B-A3B (Apache-2.0), pinned to the revision measured in the README.
+DRAFTER_REPO="incoai/Qwen4-35B-A3B-DFlash2"
+DRAFTER_REV="c5a9152602aa9af9165e518f1df3aa09688217fe"
 
 OMLX="$PREFIX/omlx"
 PY="$OMLX/.venv/bin/python"
 BASE="http://127.0.0.1:$PORT"
+DRAFTER_DIR="$PREFIX/drafters/Qwen4-35B-A3B-DFlash2"   # outside $MODELS so it is not listed as a model
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -146,6 +151,16 @@ get_model() {
   echo "source: $SRC"
 }
 
+get_drafter() {
+  [[ "$DRAFTER" == "mtp" ]] && return 0
+  [[ "$DRAFTER" == "dflash2" ]] || die "DRAFTER must be dflash2 or mtp, not $DRAFTER"
+  say "Getting the DFlash2 drafter (0.79 GB)"
+  mkdir -p "$DRAFTER_DIR"
+  "$OMLX/.venv/bin/hf" download "$DRAFTER_REPO" --revision "$DRAFTER_REV" --local-dir "$DRAFTER_DIR" >/dev/null
+  [[ -f "$DRAFTER_DIR/model.safetensors" ]] || die "drafter download failed"
+  echo "drafter: $DRAFTER_DIR"
+}
+
 build_variants() {
   local tools="$REPO/tools" work="$PREFIX/build" imatrix="$PREFIX/build/imatrix8.npz"
   mkdir -p "$work"
@@ -242,10 +257,13 @@ set_model() {  # model-id json-settings
 }
 
 configure_models() {
-  say "Configuring model names and MTP"
+  say "Configuring model names and the $DRAFTER drafter"
   curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
     -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
-  local common='"mtp_enabled": true, "qwen4_ple_ssd_offload": true'
+  local common='"mtp_enabled": true, "dflash_enabled": false, "qwen4_ple_ssd_offload": true'
+  if [[ "$DRAFTER" == "dflash2" ]]; then
+    common="\"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$DRAFTER_DIR\", \"qwen4_ple_ssd_offload\": true"
+  fi
   local default=""
   if has_variant q6; then default="$Q6_NAME"; elif has_variant fast; then default="$FAST_NAME"
   elif has_variant q4; then default="$Q4_NAME"; else default="$SRC_NAME"; fi
@@ -327,6 +345,7 @@ install_omlx
 patch_omlx
 fix_mlx_events
 get_model
+get_drafter
 build_variants
 start_server
 configure_models

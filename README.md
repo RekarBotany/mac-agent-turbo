@@ -13,7 +13,7 @@ Real time, not sped up: `tools/demo_stream.py` against the installed server, cap
 
 | on a MacBook Pro M3 Max (40-core GPU, 128 GB) | |
 |---|---|
-| decode speed | **~140-150 tok/s** on code, **~110-115** on English prose, ~100+ on Arabic/Kurdish/French (2.7x plain llama.cpp on code) |
+| decode speed | **~150-155 tok/s** on code, **~110-115** on English prose, **~100-105** on Arabic/Kurdish/French (2.8x plain llama.cpp on code); ahead of MTPLX in all three, measured back to back |
 | quality | 6-bit default matches 8-bit: perplexity within 0.2%, HumanEval 93.3% vs 92.1% |
 | memory | 31 GB resident for the 6-bit default; 25 GB (4/6/8) and 20 GB (4-bit) builds for 48 GB and 32-36 GB Macs |
 | Claude Code | same-folder session starts in 3-4.5 s; each tool round trip waits ~27% less (the previous reply is never re-prefilled); Claude Code, Codex and Goose all solve the agent test set |
@@ -37,7 +37,7 @@ VARIANTS=q6,fast,q8 ./install.sh      # 64 GB+: also the 4/6/8 speed build and t
 
 Only the 128 GB M3 Max is tested. The smaller builds are sized to fit, and building them peaks at 14 GB, but they have not run on a smaller Mac; a 32 GB Mac may need more GPU memory than macOS gives by default (`sudo sysctl iogpu.wired_limit_mb=26000`, reset at reboot). Speed scales with memory bandwidth, so a Pro chip (150-273 GB/s) runs well below the M3 Max numbers here (400 GB/s).
 
-`install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the chosen model from it with the published activation-importance file (so no Mac has to run the 8-bit model), runs the server as a launchd service on `127.0.0.1:11435` with MTP and the pruned draft vocabulary on, and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint) and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
+`install.sh` installs oMLX at the tested commit with this repo's patches, detects the macOS shared-event bug and builds a fixed MLX only when needed, downloads the 8-bit checkpoint (58 GB) and builds the chosen model from it with the published activation-importance file (so no Mac has to run the 8-bit model), runs the server as a launchd service on `127.0.0.1:11435` with the DFlash2 block drafter (a 0.79 GB download; `DRAFTER=mtp` uses the model's own MTP head with the pruned draft vocabulary instead), and installs launchers for Claude Code (`claude-qwen`), Codex (`codex --profile qwen`) and Goose. Re-running it skips finished steps; `PORT`, `PREFIX`, `MODELS`, `MODEL_SRC` (reuse a downloaded checkpoint), `DRAFTER` and `NO_LAUNCHD=1` change the defaults. A clean run on the M3 Max took ~1 h, most of it downloads and the one-time importance measurement.
 
 If something fails, `./doctor.sh` checks the Mac, the oMLX checkout and patches, MLX, the server and the launchers, and prints a report to paste into an issue.
 
@@ -53,19 +53,21 @@ Then use it from any of these (all against the same local server):
 
 ### Head-to-head on the same Mac: MTPLX and claude-code-local
 
-[MTPLX](https://github.com/youssofal/MTPLX) (3.1.0, custom C++/Metal engine, DFlash2 block drafter) is the other fast Qwen4-35B-A3B runtime for Macs. Both ran on this M3 Max one at a time (the other server stopped), through the same Anthropic Messages client, greedy, thinking off, same 12 prompts; then the same 5 Claude Code tasks with the same launcher settings:
+[MTPLX](https://github.com/youssofal/MTPLX) (3.1.0, custom C++/Metal engine, DFlash2 block drafter) is the other fast Qwen4-35B-A3B runtime for Macs; [claude-code-local](https://github.com/nicedreamzapp/claude-code-local) (its `qwen4` option: `mlx-community/Qwen4-35B-A3B-4bit` through mlx-vlm, no speculative decoding, thinking off by default) is the most-starred "Claude Code on a local model" project. Each server ran alone on this M3 Max (the others stopped), through the same Anthropic Messages client, greedy, thinking off, same 12 prompts; then the same 5 Claude Code tasks with the same launcher settings:
 
-| | this repo `qwen4-fast` (25 GB) | this repo `qwen4` 6-bit (31 GB) | MTPLX Optimized-Speed (26 GiB) |
+| | this repo, `qwen4` 6-bit (31 GB) + DFlash2 | MTPLX Optimized-Speed (26 GiB) | claude-code-local, 4-bit |
 |---|---|---|---|
-| code | 144 tok/s | 134 | **149** |
-| prose | **109** | 100 | 97 |
-| Arabic / Kurdish / French | **102** | 93 | 68 |
-| HumanEval (164, greedy) | 91.5% | **93.3%** | 91.5% |
-| 5 Claude Code tasks, end to end | | **119 s**, 5/5 | 261 s, 5/5 |
+| code | **146-154 tok/s** | 141 | 44 |
+| prose | **111-114** | 91 | 44 |
+| Arabic / Kurdish / French | **101-106** | 64 | 46 |
+| HumanEval (164, greedy) | **93.3%** | 91.5% | |
+| 5 Claude Code tasks, end to end | **100-131 s** (5 runs, 5/5 each) | 261 s, 5/5 | 187 s, 5/5 |
 
-[claude-code-local](https://github.com/nicedreamzapp/claude-code-local) (3.7K stars; its `qwen4` option, `mlx-community/Qwen4-35B-A3B-4bit` through mlx-vlm, no speculative decoding, thinking switched off by default) measured the same way, alone: **44 tok/s** on code, prose and multilingual alike, and the 5 Claude Code tasks in **187 s** (5/5). Run right after it, this repo took **130 s** (5/5) while its decode was still recovering (85-103 tok/s instead of ~135: the two other models, 72 GB, had pushed its SSD-mapped 23 GB embedding table out of the page cache, which refills with use). Its stock MLX also fails on the macOS 27.2 beta; it ran with this repo's patched MLX 0.32.5.
+MTPLX and this repo were measured back to back on the evening of 2026-12-18 (three rounds each, MTPLX's spread under 1 tok/s); claude-code-local the same afternoon. Earlier that afternoon, on a busier Mac, MTPLX measured 149 / 97 / 68 and this repo, then still on the MTP head, 134 / 100 / 93.
 
-Decode is close (its drafter is a little faster on code and much slower outside English, as the same DFlash2 drafter was in oMLX). The agent gap is the prompt cache: MTPLX re-prefilled Claude Code's ~18K-token opening prompt at every new session (first requests took 17-29 s even for 150-250-token answers), while this repo's server resumes it in ~3 s and also skips re-reading each previous reply. Notes: on the macOS 27.2 beta, MTPLX's stock MLX 0.32.2 fails to start ("Failed to create Metal shared event"), so it ran with the same shared-event patch this repo applies, built for 0.32.2; the Mac was busier than for the other tables in this README (both sides measured under the same conditions, alternating).
+Decode: with the same DFlash2 drafter MTPLX uses, this repo is ahead in every category, most outside English (MTPLX's cause there was not measured). The agent gap is the prompt cache: MTPLX re-prefilled Claude Code's ~18K-token opening prompt at every new session (first requests took 17-29 s even for 150-250-token answers), while this repo's server resumes it in ~3 s and also skips re-reading each previous reply. claude-code-local keeps a prompt cache too, but decodes at a third of the speed.
+
+Notes: on the macOS 27.2 beta, both competitors' stock MLX fails to start ("Failed to create Metal shared event"); they ran with the same shared-event patch this repo applies (built for MTPLX's MLX 0.32.2; this repo's 0.32.5 for claude-code-local). After the competitors had run, this repo's first rounds were slower (85-103 tok/s) until its SSD-mapped 23 GB embedding table was back in the page cache; the numbers above are after that.
 
 ### Which agent works best on local Qwen4
 
@@ -101,7 +103,7 @@ Two findings explain the gap. MLX decodes this model 37% faster than llama.cpp's
 
 1. Install [oMLX](https://github.com/jundot/omlx) (DMG, Homebrew, or from source with `make install`), version 0.8.5 or newer for Qwen4.
 2. Download the MLX checkpoint with the MTP head, for example `mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp` (or the stock `mlx-community/Qwen4-35B-A3B-oQ8e-mtp`).
-3. Turn on MTP for the model with the default adaptive depth (admin UI, or `PUT /admin/api/models/<id>/settings` with `{"mtp_enabled": true}`). Do not set a fixed depth.
+3. Turn on speculative decoding with the default adaptive depth: either the DFlash2 drafter (download [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2), then `PUT /admin/api/models/<id>/settings` with `{"mtp_enabled": false, "dflash_enabled": true, "dflash_draft_model": "<drafter dir>"}`; faster, see below) or the model's own MTP head (`{"mtp_enabled": true}`). Do not set a fixed depth.
 4. Point Claude Code (`examples/claude-qwen`, it uses the Anthropic API at `/v1/messages`) and Codex (`wire_api = "responses"`) at the server. `examples/com.example.qwen4-omlx.plist` runs it as a launchd service on port 11435.
 
 Two fixes we needed, in `patches/`:
@@ -186,20 +188,25 @@ Ten problems fail on all of 6-bit, 8-bit and 4/6/8; those three disagree on only
 
 The 8-bit model has no lossless speed-up left on this chip: re-sweeping the verify-kernel constants for it moved model time by at most 1.5% (9.02-9.24 ms/token), and its MoE kernels already stream at ~313-330 GB/s (gate+up 150 us, down 71 us per layer for a 4-token window). For 8-bit quality at higher speed, the 6-bit default gives the same perplexity at ~12-18% more tokens per second.
 
-### DFlash2 drafter instead of MTP: faster on code, not on agent turns
+### DFlash2 block drafter (the default since 2026-12-18)
 
-oMLX can replace the model's own MTP head with a DFlash2 block drafter ([incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2), 0.79 GB, a 5-layer model reading target layers 19-35, quantized to 4-bit at load; `dflash_enabled`, `dflash_draft_model`, `mtp_enabled: false`). It drafts a 4-token block in one pass. Same 6-bit model, both lossless (whole-file edits produce byte-identical output):
+oMLX can replace the model's own MTP head with a DFlash2 block drafter ([incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2), Apache-2.0, 0.79 GB, a 5-layer model reading target layers 19-35, quantized to 4-bit at load; settings `dflash_enabled`, `dflash_draft_model`, `mtp_enabled: false`). It drafts a 4-token block in one pass and verifies with the same adaptive depth controller. Same 6-bit model, alternating runs, evening of 2026-12-18:
 
-| workload | MTP (default) | DFlash2 |
+| workload | MTP head | DFlash2 |
 |---|---|---|
-| 12-prompt mix, code | 133.6 / 139.6 tok/s | **153.4 / 149.1** |
-| prose | 107.0 / 110.3 | 111.1 / 110.7 |
-| Arabic/Kurdish/French | 98.6 / 90.9 | 100.2 / 101.6 |
-| whole-file edits | 212.9 / 212.4 | 215.6 / 219.8 |
-| long-context decode at 1K / 10.6K / 36K | 140 / 124 / 108 | 129 / 115 / 112 |
-| Claude Code agent tasks, decode per token (3 tasks x 2) | 122-138 | 114-134 |
+| 12-prompt mix, code | 137.8 / 141.2 tok/s | **157.3 / 156.7** |
+| prose | 107.0 / 108.5 | **114.9 / 115.8** |
+| Arabic/Kurdish/French | 100.7 / 102.9 | **104.8 / 106.4** |
+| same mix sampled (T 0.7, top-p 0.95): code / prose / multilingual | 136-137 / 100-108 / 97-100 | **140-149 / 109-110 / 100-102** |
+| whole-file edits | 220.1 / 225.0 | **233.4 / 227.0** |
+| long-context decode at 0.9K / 8K / 28K | 133-144 / 121 / 118-119 | 130-136 / 110-129 / 122-124 |
+| parallel streams, total: 2 / 4 | 153-164 / 178-187 | **175 / 186-194** |
+| HumanEval (greedy) | 93.3% | 93.3% |
+| 5 Claude Code tasks (`qwen4-fast`, end to end) | 118 / 143 s | 103 / 114 / 125 / 155 s |
 
-It accepts more tokens per cycle on code (3.1-4.3) and fewer on prose (1.4-2.2) than the MTP head, so it wins on code generation and loses on the thinking-heavy prose of agent turns. MTP stays the default; for code-only generation set the two DFlash fields on the model.
+Both are lossless: whole-file edits come out byte-identical, and HumanEval passes the same 153 of 164. Long context and agent tasks are a tie (agent time depends far more on how many turns the model takes than on decode speed). The first batched requests after a server start are slower (2 streams: 130 tok/s total) while the depth controller measures costs; it settles within a few requests.
+
+An earlier measurement on a busier Mac had DFlash2 behind on long context (1K: 129 vs 140 tok/s) and on agent turns; alternating runs did not reproduce that. `DRAFTER=mtp ./install.sh` keeps the MTP head.
 
 ### Abliteration does not cost MTP acceptance
 
@@ -296,7 +303,7 @@ Profiling showed two things: decoding on Metal is limited by the ~1400 dependent
 5. **Q8_0 matvec tuning** for the 5-token verify batch (+13.7%).
 6. **Prompt-cache fix for Claude Code.** Claude Code puts a per-session hash in the first system block, which defeats llama-server's prefix cache for DeltaNet models. `CLAUDE_CODE_ATTRIBUTION_HEADER=0` halves the first-prompt latency of a new session (22 s -> 11 s).
 
-Tried and rejected (measured): DFlash2 drafter, Q6_K/Q5_K requants, q8 KV cache, indexer top-k reduction, deeper drafts (n=5/6), a grouped MoE kernel, level scheduling of the graph, resource-scoped and serial-encoder barriers, a separate 0.8B draft model.
+Tried and rejected in llama.cpp (measured): DFlash2 drafter (in llama.cpp; in oMLX it is the default), Q6_K/Q5_K requants, q8 KV cache, indexer top-k reduction, deeper drafts (n=5/6), a grouped MoE kernel, level scheduling of the graph, resource-scoped and serial-encoder barriers, a separate 0.8B draft model.
 
 ### Reproduce (llama.cpp)
 
