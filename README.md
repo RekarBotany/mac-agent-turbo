@@ -107,6 +107,17 @@ Glimmer's tool prompt addresses namespace members as `namespace.function`, and t
 
 **The drafter.** Meta publishes two DFlash-2 drafters: a [bf16 one](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant) (5.2 GB, which oMLX quantizes to 4 bits at load) and an INT4 one trained separately for the 4-bit model. Its weights are not a quantized copy of the bf16 drafter's: they differ at a cosine similarity of 0.79-0.94 per matrix. The installer now repacks the INT4 drafter the same lossless way as the model. In alternating runs on this Mac it accepted slightly more tokens per verify step than the bf16 drafter. With Meta's default sampling it reached 4.53 vs 4.45 tokens on code and 2.48 vs 2.27 on prose, and 5.12 vs 4.86 on greedy code. That is a few percent from a third of the download, not a step change. Wall-clock speed was not compared, because the Mac went on battery mid-run and every configuration slowed down. One draft-and-verify cycle takes about 110 ms on this M3 Max. The 146 tok/s on greedy code that [seudonym reports](https://huggingface.co/seudonym/Muse-Glimmer-1.5-30B-QAT-INT4-DFlash2-MLX-4bit) for an M5 Max comes from 9.6 tokens per cycle on a short greedy prompt (55.8 tok/s when sampled), and from M5 GPUs' tensor units, which make verifying a block of drafted tokens much cheaper.
 
+**Searches run on Qwen4 (Macs with 96 GB or more).** Behind a gateway (`ANTHROPIC_BASE_URL`), Claude Code runs its built-in Explore agent on the opus-tier model, so every codebase search in a Glimmer session ran on Glimmer at a third of Qwen4's speed. Where both models fit (31 + 15 GB resident), the installer now gives the Glimmer launchers `CLAUDE_CODE_SUBAGENT_MODEL=qwen4` with `CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1` (without the force flag Explore stayed on Glimmer) and `ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4` for session titles and summaries. It also sets oMLX's memory guard to `aggressive`: the default `balanced` ceiling (61 GB here) throttled prompt processing with both models loaded. Glimmer still plans, edits and writes the answer; Qwen4 reads the code. Five questions about the oMLX source that ask Claude Code to search with Explore, two rounds in alternating order (`bench/explore_bench.sh`):
+
+| | every tier on Glimmer | searches on Qwen4 |
+|---|---|---|
+| answers naming the right function and file | 10/10 | 10/10 |
+| median per question | 359 s | **128 s** |
+| all ten questions | 59.3 min | **38.7 min** |
+| requests per question | 12-24 Glimmer | 2-6 Glimmer + 5-15 Qwen4 |
+
+In some runs `claude -p` stayed open after writing its answer without sending a request (it runs Explore as a background task and waits for its notification): two split runs hit the 600 s limit after answering in about 100 s, and a traced rerun of that question finished in 113 s. Counting to the last response instead, the medians are about 106 s and 348 s. Smaller Macs keep every tier on Glimmer, since a second model would not fit next to it.
+
 ### Glimmer elsewhere, and what this repo adds
 
 Checked 2026-12-19, a day after release:

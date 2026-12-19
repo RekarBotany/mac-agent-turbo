@@ -61,6 +61,8 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has_variant() { [[ ",$VARIANTS," == *",$1,"* ]]; }
 has_qwen() { has_variant q6 || has_variant fast || has_variant q4 || has_variant q8; }
+# Glimmer launchers keep Qwen4 loaded for subagents and background requests when both fit comfortably
+glimmer_split() { has_qwen && { has_variant glimmer || has_variant glimmer-uncensored; } && (( ${MEM_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 ))} >= 96 )); }
 has_glimmer() { has_variant glimmer || has_variant glimmer-uncensored; }
 
 check_system() {
@@ -308,6 +310,10 @@ configure_models() {
   say "Configuring model names and the $DRAFTER drafter"
   curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
     -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
+  if glimmer_split; then  # both models stay loaded (~50 GB); the balanced tier throttles prefill at that size
+    curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+      -d '{"memory_guard_tier": "aggressive"}' "$BASE/admin/api/global-settings" >/dev/null || true
+  fi
   local common='"mtp_enabled": true, "dflash_enabled": false, "qwen4_ple_ssd_offload": true'
   if [[ "$DRAFTER" == "dflash2" ]]; then
     common="\"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$DRAFTER_DIR\", \"qwen4_ple_ssd_offload\": true"
@@ -347,10 +353,23 @@ install_launchers() {
   sed "s#127.0.0.1:11435#127.0.0.1:$PORT#g; s#com.rekar.qwen4-omlx#$LABEL#g" "$REPO/examples/claude-qwen" > "$HOME/.local/bin/claude-qwen"
   chmod +x "$HOME/.local/bin/claude-qwen"
   echo "claude-qwen -> ~/.local/bin/claude-qwen"
-  local gl
+  local gl split=0
+  # With 96 GB or more, Glimmer launchers run subagents (Explore included) and Claude Code's background
+  # requests (titles, summaries) on Qwen4, which stays loaded next to Glimmer. Behind a gateway the built-in
+  # Explore agent otherwise runs on the opus-tier model, so CLAUDE_CODE_SUBAGENT_MODEL_FORCE is needed.
+  glimmer_split && split=1
   for gl in glimmer glimmer-uncensored; do
     has_variant "$gl" || continue
-    GL="$gl" perl -pe 's/(=|--model )qwen4(?![-\w])/$1$ENV{GL}/g' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-$gl"
+    local name="Muse Glimmer 1.5 (local)"; [[ "$gl" == glimmer-uncensored ]] && name="Muse Glimmer 1.5 uncensored (local)"
+    GL="$gl" SPLIT="$split" NAME="$name" perl -pe '
+      s/(=|--model )qwen4(?![-\w])/$1$ENV{GL}/g;
+      s/^# Claude Code on the local Qwen4 model/# Claude Code on local Muse Glimmer 1.5/;
+      s/^(export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME=).*/$1"$ENV{NAME}"/;
+      if ($ENV{SPLIT}) {
+        s/^# every tier on the one loaded model.*/# main work on Glimmer; subagents (Explore included) and the haiku tier (titles, summaries) on Qwen4, loaded next to it/;
+        s/ANTHROPIC_DEFAULT_HAIKU_MODEL=\S+/ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4/;
+        s/ CLAUDE_CODE_SUBAGENT_MODEL=\S+/ CLAUDE_CODE_SUBAGENT_MODEL=qwen4 CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1/;
+      }' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-$gl"
     chmod +x "$HOME/.local/bin/claude-$gl"
     echo "claude-$gl -> ~/.local/bin/claude-$gl"
   done
