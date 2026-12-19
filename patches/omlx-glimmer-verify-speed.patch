@@ -1,0 +1,152 @@
+diff --git a/omlx/patches/mlx_lm_mtp/batch_generator.py b/omlx/patches/mlx_lm_mtp/batch_generator.py
+index 061d8b5..d21235b 100644
+--- a/omlx/patches/mlx_lm_mtp/batch_generator.py
++++ b/omlx/patches/mlx_lm_mtp/batch_generator.py
+@@ -72,6 +72,22 @@ def _row_exact_verify(model: Any) -> bool:
+     return False
+ 
+ 
++def _stock_verify_qmm(model: Any) -> bool:
++    """Whether the target keeps MLX's own quantized kernels for verify rows.
++
++    Models opt out of the verify routes with ``_omlx_verify_qmm_stock``
++    (Muse Glimmer): the routes are tuned for Qwen's layer shapes.
++    """
++    for candidate in (
++        model,
++        getattr(model, "_language_model", None),
++        getattr(model, "language_model", None),
++    ):
++        if getattr(candidate, "_omlx_verify_qmm_stock", False):
++            return True
++    return False
++
++
+ def _exact_verify_host(model: Any) -> Optional[Any]:
+     """Return the model object whose verify forward must be decode-exact.
+ 
+@@ -2411,7 +2427,7 @@ def _call_backbone_impl(
+     # Row-exact runs each row as a one-row matvec. Batched decode has no
+     # one-row baseline, so B > 1 verify keeps the multi-row kernels.
+     _set_verify_qmm_armed(
+-        not exact_verify,
++        not exact_verify and not _stock_verify_qmm(model),
+         row_exact=inputs.shape[0] == 1 and _row_exact_verify(model),
+     )
+     _set_dspark_target_verify(model, exact_verify)
+diff --git a/omlx/patches/mlx_vlm_muse_glimmer_compat/vendor/mlx_vlm/models/muse_glimmer/language.py b/omlx/patches/mlx_vlm_muse_glimmer_compat/vendor/mlx_vlm/models/muse_glimmer/language.py
+index 29f7806..0c96543 100644
+--- a/omlx/patches/mlx_vlm_muse_glimmer_compat/vendor/mlx_vlm/models/muse_glimmer/language.py
++++ b/omlx/patches/mlx_vlm_muse_glimmer_compat/vendor/mlx_vlm/models/muse_glimmer/language.py
+@@ -98,6 +98,39 @@ class MLP(nn.Module):
+         return self.down_proj(swiglu(self.gate_proj(x), self.up_proj(x)))
+ 
+ 
++def _attention(queries, keys, values, cache, scale, mask):
++    """Attention, with array-masked blocks of 3-8 query rows split into groups.
++
++    A speculative verify block on a rotated sliding-window cache comes with an
++    array mask. MLX's vector kernel takes it only while rows x GQA factor
++    (16 here) stays within 32; beyond that MLX runs its unfused fallback, about
++    2x slower per block (39 sliding layers, 4 rows: 9.5 vs 4.2 ms on an M3 Max).
++    Query rows are independent, so groups of two give the same result, and each
++    row then matches a one-row decode step exactly.
++    """
++    length = queries.shape[2]
++    if isinstance(mask, mx.array) and 2 < length <= 8:
++        group = max(1, 32 // max(1, queries.shape[1] // keys.shape[1]))
++        if group < length:
++            return mx.concatenate(
++                [
++                    scaled_dot_product_attention(
++                        queries[:, :, start : start + group],
++                        keys,
++                        values,
++                        cache=cache,
++                        scale=scale,
++                        mask=mask[..., start : start + group, :],
++                    )
++                    for start in range(0, length, group)
++                ],
++                axis=2,
++            )
++    return scaled_dot_product_attention(
++        queries, keys, values, cache=cache, scale=scale, mask=mask
++    )
++
++
+ class Attention(nn.Module):
+     def __init__(self, args: TextConfig, layer_idx: int):
+         super().__init__()
+@@ -165,14 +198,7 @@ class Attention(nn.Module):
+         if cache is not None:
+             keys, values = cache.update_and_fetch(keys, values)
+ 
+-        output = scaled_dot_product_attention(
+-            queries,
+-            keys,
+-            values,
+-            cache=cache,
+-            scale=self.scale,
+-            mask=mask,
+-        )
++        output = _attention(queries, keys, values, cache, self.scale, mask)
+         output = output.transpose(0, 2, 1, 3).reshape(batch, length, -1)
+         output = output * mx.sigmoid(self.gate_proj(x))
+         return self.o_proj(output)
+@@ -265,6 +291,11 @@ class TextModel(nn.Module):
+ 
+ 
+ class LanguageModel(nn.Module):
++    # Verify blocks keep MLX's own small-batch kernels: the verify routes are
++    # tuned for Qwen's narrower layers and ran Glimmer's 6656 x 19968 MLP
++    # projections 14-32% slower at 5-8 rows on an M3 Max.
++    _omlx_verify_qmm_stock = True
++
+     def __init__(self, args: TextConfig):
+         super().__init__()
+         self.args = args
+diff --git a/omlx/speculative/dflash/__init__.py b/omlx/speculative/dflash/__init__.py
+index 558fd8c..bb76ecf 100644
+--- a/omlx/speculative/dflash/__init__.py
++++ b/omlx/speculative/dflash/__init__.py
+@@ -392,6 +392,7 @@ def load_dflash_drafter(
+         valid_vocab_size=valid_vocab_size,
+         vocabulary=vocabulary,
+     )
++    drafter.stock_qmm = bool(getattr(language_model, "_omlx_verify_qmm_stock", False))
+     if getattr(language_model, "model_type", None) == "qwen4_moe_text":
+         drafter.context_copy = True
+         drafter.wide_after_one_window = True
+diff --git a/omlx/speculative/dflash/drafter.py b/omlx/speculative/dflash/drafter.py
+index 740fd0c..57a8253 100644
+--- a/omlx/speculative/dflash/drafter.py
++++ b/omlx/speculative/dflash/drafter.py
+@@ -180,6 +180,9 @@ class DFlashDrafter:
+         # A context copy that fills the block may replace the drafted block
+         # (Lightning MTP's prompt lookup); the target still verifies it.
+         self.context_copy = False
++        # The target keeps MLX's own kernels for small-batch rows (see
++        # ``_omlx_verify_qmm_stock``); the drafter's blocks follow it.
++        self.stock_qmm = False
+ 
+     @property
+     def window(self) -> int:
+@@ -639,7 +642,7 @@ class DFlashDrafter:
+         # forward, so the same small-M kernels apply.
+         started = time.perf_counter()
+         head_rows = self._head_rows_for([(job[0], job[1]) for job in jobs])
+-        set_verify_qmm_armed(True)
++        set_verify_qmm_armed(not self.stock_qmm)
+         try:
+             proposals = self._draft_batched(rows, head_rows=head_rows)
+         finally:
+@@ -703,7 +706,7 @@ class DFlashDrafter:
+             counts.append(count.reshape(1) + unfed)
+             unfed_list.append(unfed)
+         head_rows = self._head_rows_for([(item[0], item[1]) for item in items])
+-        set_verify_qmm_armed(True)
++        set_verify_qmm_armed(not self.stock_qmm)
+         try:
+             proposals = self._draft_batched(
+                 draft_rows, counts=counts, commit=False, head_rows=head_rows
