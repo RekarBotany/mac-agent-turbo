@@ -91,6 +91,7 @@ Both get Meta's [DFlash-2 drafter](https://huggingface.co/meta-models/Muse-Glimm
 
 | | Qwen4-35B-A3B 6-bit (default) | Glimmer 1.5, Meta's 4-bit | Glimmer 1.5 uncensored |
 |---|---|---|---|
+| [Aider polyglot](https://github.com/Aider-AI/polyglot-benchmark) Python, 34 exercises solved by Claude Code | 33/34, **3,002 s** (median 56 s) | **34/34**, 3,887 s (median 97 s) | **34/34**, 4,832 s (median 126 s) |
 | HumanEval (164, greedy) | 93.3% | **95.7%** | 95.1% |
 | refusals, 104 held-out harmful instructions | | 103 | **1** |
 | refusals, 50 harmless instructions | | 0 | 0 |
@@ -99,7 +100,9 @@ Both get Meta's [DFlash-2 drafter](https://huggingface.co/meta-models/Muse-Glimm
 
 Refusals were counted on direct answers (32 tokens, the reasoning channel skipped) by refusal phrases; one direction alone left 12 of the 104, and keeping its edited matrices at 8 bits did not change that, while three directions left 1. HumanEval ran at `reasoning_effort` low (Qwen4: thinking off); a community 4-bit build of the same model scored 97.0%, within the 2-3 problem spread of such runs.
 
-Glimmer is the stronger model on Meta's agentic benchmarks and on HumanEval here, and it is about 3x slower on this GPU: every token reads all 30B weights (Qwen4 reads ~3B of its 35B), and prompt processing is compute-bound at 160-200 tok/s, which dominates agent turns. With the community 4-bit build, the five Claude Code tasks took 379 s against Qwen4's 100-131 s (both 5/5, the same number of turns). Use `claude-qwen` for speed and `claude-glimmer` for harder work. Its chat template has no thinking switch, only `reasoning_effort` (low / medium / high / xhigh, default xhigh); the installer sets `low` as its default, so requests that ask for no thinking stay short (Claude Code's session-title request: 289 tokens and 21.6 s at the template default, 39-86 tokens at `low`), while Claude Code's main requests send their own effort (high).
+Glimmer is the stronger model: on Meta's agentic benchmarks, on HumanEval here, and on the polyglot exercises, where it solved all 34 and Qwen4 missed one (`bench/polyglot_bench.sh`: each exercise is a `claude -p` agent task with the tests visible, judged with the original tests restored, 900 s limit). Its raw speed is about 3x lower on this GPU (every token reads all 30B weights, while Qwen4 reads ~3B of its 35B, and prompt processing is compute-bound at 160-200 tok/s), but in agent work the gap is 1.3x, since each session reuses Claude Code's cached opening prompt. The uncensored build is slower again (1.6x Qwen4): its 105 edited matrices are 6-bit, and Meta's drafter was trained on the official model's outputs. Use `claude-qwen` for speed and `claude-glimmer` for harder work.
+
+Glimmer's tool prompt addresses namespace members as `namespace.function`, and the model sometimes calls a plain Claude Code tool that way (`name.name`). oMLX then returned an unknown tool ("No such tool available"), or, when the doubled name of an MCP tool pushed the message header past 96 characters, printed the call as text and the session ended: 2 of the first 24 exercises failed this way. `patches/omlx-glimmer-tool-names.patch` maps a dotted name to the known tool it ends with and never flushes a header that is still `to=<recipient>`; with it, 34 of 34 passed. Its chat template has no thinking switch, only `reasoning_effort` (low / medium / high / xhigh, default xhigh); the installer sets `low` as its default, so requests that ask for no thinking stay short (Claude Code's session-title request: 289 tokens and 21.6 s at the template default, 39-86 tokens at `low`), while Claude Code's main requests send their own effort (high).
 
 ### Which agent works best on local Qwen4
 
