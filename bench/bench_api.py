@@ -1,7 +1,7 @@
 """Decode speed of an OpenAI-compatible server on the same prompts as split2.sh.
 
 usage: python3 -I bench_api.py <base_url> <model> [rounds]   (BENCH_API_KEY: optional bearer token)
-Streams each answer and times from the first to the last generated token, so prefill is excluded.
+Streams each answer and times from the first to the last generated token (reasoning included), so prefill is excluded.
 """
 import json
 import os
@@ -48,12 +48,17 @@ def run(prompt, max_tokens):
             if d.get("usage"):
                 usage = d["usage"]
             for ch in d.get("choices", []):
-                piece = (ch.get("delta") or {}).get("content")
-                if piece:
+                delta = ch.get("delta") or {}
+                # Reasoning tokens (Muse Glimmer reasons briefly even with thinking off) are part of
+                # completion_tokens, so the clock starts at the first token of either kind.
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                piece = delta.get("content")
+                if piece or reasoning:
                     now = time.time()
                     t_first = t_first or now
                     t_last = now
                     n_chunks += 1
+                if piece:
                     text.append(piece)
     n_tok = usage["completion_tokens"] if usage else n_chunks
     dt = (t_last - t_first) if t_first and t_last and t_last > t_first else float("nan")

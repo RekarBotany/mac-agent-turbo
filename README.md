@@ -96,10 +96,10 @@ Both get Meta's [INT4 DFlash-2 drafter](https://huggingface.co/meta-models/Muse-
 | HumanEval (164, greedy) | 93.3% | **95.7%** | 95.1% |
 | refusals, 104 held-out harmful instructions | | 103 | **1** |
 | refusals, 50 harmless instructions | | 0 | 0 |
-| decode with the drafter: code / English prose | **141 / 105 tok/s** | 49.3 / 26.8 | |
+| decode with the drafter: code / English prose | **150 / 120 tok/s** | 55.0 / 29.2 | 66.8 / 31.4 |
 | prompt processing | **~1,390 tok/s** | 160-200 tok/s | 160-200 tok/s |
 
-Refusals were counted on direct answers (32 tokens, the reasoning channel skipped) by refusal phrases; one direction alone left 12 of the 104, and keeping its edited matrices at 8 bits did not change that, while three directions left 1. HumanEval ran at `reasoning_effort` low (Qwen4: thinking off); a community 4-bit build of the same model scored 97.0%, within the 2-3 problem spread of such runs.
+Decode speeds are from `bench/bench_api.py` (greedy, 3 rounds, all three models in one session on 2026-12-20). Glimmer reasons briefly even with thinking off; the script now times those tokens too (it used to start the clock at the first answer token while counting every token, which overstated Glimmer by about 20%), so the earlier 49.3 / 26.8 was not directly comparable. Refusals were counted on direct answers (32 tokens, the reasoning channel skipped) by refusal phrases; one direction alone left 12 of the 104, and keeping its edited matrices at 8 bits did not change that, while three directions left 1. HumanEval ran at `reasoning_effort` low (Qwen4: thinking off); a community 4-bit build of the same model scored 97.0%, within the 2-3 problem spread of such runs.
 
 Glimmer is the stronger model: on Meta's agentic benchmarks, on HumanEval here, and on the polyglot exercises, where it solved all 34 and Qwen4 missed one (`bench/polyglot_bench.sh`: each exercise is a `claude -p` agent task with the tests visible, judged with the original tests restored, 900 s limit). Its raw speed is about 3x lower on this GPU (every token reads all 30B weights, while Qwen4 reads ~3B of its 35B, and prompt processing is compute-bound at 160-200 tok/s), but in agent work the gap is 1.3x, since each session reuses Claude Code's cached opening prompt. The uncensored build is slower again (1.6x Qwen4): its 105 edited matrices are 6-bit, and Meta's drafter was trained on the official model's outputs. Use `claude-qwen` for speed and `claude-glimmer` for harder work.
 
