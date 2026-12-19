@@ -22,6 +22,7 @@ Claude Code fixing four bugs across two files on the local model, 18.7 s end to 
 | quality | 6-bit default matches 8-bit: perplexity within 0.2%, HumanEval 93.3% vs 92.1% |
 | memory | 31 GB resident for the 6-bit default; 25 GB (4/6/8) and 20 GB (4-bit) builds for 48 GB and 32-36 GB Macs |
 | Claude Code | same-folder session starts in 3-4.5 s; each tool round trip waits ~27% less (the previous reply is never re-prefilled); Claude Code, Codex and Goose all solve the agent test set |
+| Muse Glimmer 1.5 (optional) | Meta's new 30B model from its official 4-bit weights, converted without requantizing, plus an uncensored variant (1/104 harmful prompts refused, HumanEval 95.1%): 34/34 agent coding exercises vs Qwen4's 33/34, 1.3x slower |
 | setup | `./install.sh` |
 
 <img alt="Terminal recording: the local server streams a Python merge_intervals function with tests, 457 tokens in 3.1 s, 146 tokens per second, first token 0.12 s" src="bench/demo.svg" width="760">
