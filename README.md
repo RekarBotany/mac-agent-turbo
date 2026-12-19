@@ -36,7 +36,8 @@ On an Apple Silicon Mac with 32 GB or more, Python 3.13 and Xcode:
 git clone https://github.com/RekarBotany/qwen4-mac-turbo && cd qwen4-mac-turbo
 ./install.sh                          # the best build for this Mac's memory
 VARIANTS=q6,fast,q8 ./install.sh      # 64 GB+: also the 4/6/8 speed build and the 8-bit source
-VARIANTS=q6,glimmer ./install.sh      # also Meta's Muse Glimmer 1.5 30B: stronger, ~3x slower (claude-glimmer)
+VARIANTS=q6,glimmer ./install.sh      # also Meta's Muse Glimmer 1.5 30B, official 4-bit: stronger, ~3x slower
+VARIANTS=glimmer-uncensored ./install.sh  # Glimmer with its refusal directions removed (claude-glimmer-uncensored)
 ```
 
 | Mac memory | build `install.sh` picks | resident | HumanEval |
@@ -79,19 +80,26 @@ Decode: with the same DFlash2 drafter MTPLX uses, this repo is ahead in every ca
 
 Notes: on the macOS 27.2 beta, both competitors' stock MLX fails to start ("Failed to create Metal shared event"); they ran with the same shared-event patch this repo applies (built for MTPLX's MLX 0.32.2; this repo's 0.32.5 for claude-code-local). After the competitors had run, this repo's first rounds were slower (85-103 tok/s) until its SSD-mapped 23 GB embedding table was back in the page cache; the numbers above are after that.
 
-### Muse Glimmer 1.5: stronger, about 3x slower (optional)
+### Muse Glimmer 1.5 from Meta's official 4-bit weights, and an uncensored variant (optional)
 
-Meta released [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) on 2026-12-18: a dense 29.6B model (Apache-2.0) with a DFlash-2 drafter. Its model card scores it well above Qwen4-35B-A3B on agentic coding (DeepSWE 74.1 vs 63.0, Terminal-Bench 4.1 34.9 vs 21.2, OSWorld 32.1 vs 17.2). oMLX at the pinned commit runs it and its drafter without changes. `VARIANTS=q6,glimmer ./install.sh` (or `VARIANTS=glimmer` on an existing install) adds it as model `glimmer` with a `claude-glimmer` launcher (Codex: `codex --profile qwen -m glimmer`). It downloads a community oQ4e build made with oMLX's quantizer ([avi0n/Muse-Glimmer-1.5-30B-oQ4e](https://huggingface.co/avi0n/Muse-Glimmer-1.5-30B-oQ4e), 19 GB) and Meta's drafter ([meta-models/Muse-Glimmer-1.5-30B-assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant), 5.2 GB, 4-bit at load), both pinned to the revisions measured here. On this M3 Max:
+Meta released [Muse Glimmer 1.5](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B) on 2026-12-18: a dense 29.6B model (Apache-2.0) with a DFlash-2 drafter. Its model card scores it well above Qwen4-35B-A3B on agentic coding (DeepSWE 74.1 vs 63.0, Terminal-Bench 4.1 34.9 vs 21.2, OSWorld 32.1 vs 17.2). Two installer variants, both built from [Meta's INT4 checkpoint](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-INT4), which holds the quantization-aware-trained 4-bit weights:
 
-| | Qwen4-35B-A3B 6-bit (default) | Muse Glimmer 1.5 4-bit + DFlash-2 |
-|---|---|---|
-| HumanEval (164, greedy) | 93.3% (thinking off) | **97.0%** (`reasoning_effort` low) |
-| 5 Claude Code tasks | **100-131 s**, 5/5 | 379 s, 5/5 |
-| decode: code / English / Kurdish | **141 / 105 / 97 tok/s** | 57.5 / 30.2 / 20.1 (without the drafter: 18.3 / 19.2 / 17.9) |
-| prompt processing | **~1,390 tok/s** | 160-200 tok/s |
-| first `claude -p` session on a cold cache, end to end | **21.7 s** | 103 s |
+- `VARIANTS=glimmer`: `tools/glimmer_int4_to_mlx.py` converts Meta's checkpoint to MLX without requantizing. Meta's 4-bit codes are packed the way MLX packs them, so they are reused as they are; each group of 256 becomes two MLX groups of 128 with Meta's scale and `offset * scale` as the bias, and the vision encoder's int4/int8 layers map exactly. The stored weights match Meta's to 1.6% of a quantization step on average (0.09 at most); community 4-bit builds requantize the bf16 weights instead. Scales and biases have to be bfloat16: with float16 ones MLX ran the model in float16 and its generation fell apart (one word repeated). Conversion takes ~20 s; the result is 15 GB.
+- `VARIANTS=glimmer-uncensored`: the same conversion with three refusal directions removed (`data/glimmer-1.5-refusal-direction.safetensors`, 78 KB, made by `tools/glimmer_abliterate.py`). The directions are the differences of mean residual-stream activations on 128 harmful and 128 harmless instructions ([mlabonne/harmful_behaviors](https://huggingface.co/datasets/mlabonne/harmful_behaviors), [harmless_alpaca](https://huggingface.co/datasets/mlabonne/harmless_alpaca)) at the three layers whose removal worked best on held-out prompts (24, 27, 30 of 52). They are projected out of everything that writes to the residual stream: each layer's `o_proj` and `down_proj` (against `(1 + w) * r`, since Glimmer normalizes each block's output with a centered RMSNorm before adding it) and the token embeddings. Those 105 matrices are re-quantized at 6 bits; the other 313 keep Meta's codes. 18 GB.
 
-Glimmer is the stronger model, here and on Meta's agentic benchmarks. It is also about 3x slower on this GPU: every token reads all 30B weights (Qwen4 reads ~3B of its 35B), and prompt processing is compute-bound at 160-200 tok/s, which dominated its agent turns (252 of its 354 s of request time was waiting for the first token). On the five tasks it took as many turns as Qwen4 (25 requests), so its quality did not shorten them. Use `claude-qwen` for speed and `claude-glimmer` for harder work. Its chat template has no thinking switch, only `reasoning_effort` (low / medium / high / xhigh, default xhigh); the installer sets `low` as its default, so requests that ask for no thinking stay short (Claude Code's session-title request: 289 tokens and 21.6 s at the template default, 39-86 tokens at `low`), while Claude Code's main requests send their own effort (high).
+Both get Meta's [DFlash-2 drafter](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant) (5.2 GB, 4-bit at load), the aliases `glimmer` / `glimmer-uncensored` and launchers `claude-glimmer` / `claude-glimmer-uncensored`; `VARIANTS=glimmer` on an existing install adds Glimmer without the Qwen download. On this M3 Max:
+
+| | Qwen4-35B-A3B 6-bit (default) | Glimmer 1.5, Meta's 4-bit | Glimmer 1.5 uncensored |
+|---|---|---|---|
+| HumanEval (164, greedy) | 93.3% | **95.7%** | 95.1% |
+| refusals, 104 held-out harmful instructions | | 103 | **1** |
+| refusals, 50 harmless instructions | | 0 | 0 |
+| decode with the drafter: code / English prose | **141 / 105 tok/s** | 49.3 / 26.8 | |
+| prompt processing | **~1,390 tok/s** | 160-200 tok/s | 160-200 tok/s |
+
+Refusals were counted on direct answers (32 tokens, the reasoning channel skipped) by refusal phrases; one direction alone left 12 of the 104, and keeping its edited matrices at 8 bits did not change that, while three directions left 1. HumanEval ran at `reasoning_effort` low (Qwen4: thinking off); a community 4-bit build of the same model scored 97.0%, within the 2-3 problem spread of such runs.
+
+Glimmer is the stronger model on Meta's agentic benchmarks and on HumanEval here, and it is about 3x slower on this GPU: every token reads all 30B weights (Qwen4 reads ~3B of its 35B), and prompt processing is compute-bound at 160-200 tok/s, which dominates agent turns. With the community 4-bit build, the five Claude Code tasks took 379 s against Qwen4's 100-131 s (both 5/5, the same number of turns). Use `claude-qwen` for speed and `claude-glimmer` for harder work. Its chat template has no thinking switch, only `reasoning_effort` (low / medium / high / xhigh, default xhigh); the installer sets `low` as its default, so requests that ask for no thinking stay short (Claude Code's session-title request: 289 tokens and 21.6 s at the template default, 39-86 tokens at `low`), while Claude Code's main requests send their own effort (high).
 
 ### Which agent works best on local Qwen4
 

@@ -5,8 +5,8 @@
 #   ./install.sh                         # everything, defaults below
 #   VARIANTS=q6,fast,q8 ./install.sh     # also build the 4/6/8 mix and serve the 8-bit source
 #   VARIANTS=q4 ./install.sh             # 4-bit only (the default on 32-47 GB Macs)
-#   VARIANTS=q6,glimmer ./install.sh     # also Meta's Muse Glimmer 1.5 30B (alias glimmer, launcher claude-glimmer)
-#   VARIANTS=glimmer ./install.sh        # add Glimmer to an existing install
+#   VARIANTS=q6,glimmer ./install.sh     # also Meta's Muse Glimmer 1.5 30B, official 4-bit (alias glimmer, launcher claude-glimmer)
+#   VARIANTS=glimmer-uncensored ./install.sh   # Glimmer with its refusal direction removed (alias/launcher glimmer-uncensored)
 #   MODEL_SRC=/path/to/oQ8e ./install.sh # reuse an already downloaded 8-bit checkpoint
 #
 # Re-running is safe: finished steps are skipped.
@@ -17,7 +17,7 @@ PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"       # oMLX source, venv and build fi
 MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
 PORT="${PORT:-11435}"
 API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
-VARIANTS="${VARIANTS:-}"                         # q6 (6-bit), fast (4/6/8 mix), q4 (4-bit), q8 (8-bit source), glimmer (Muse Glimmer 1.5); default by memory
+VARIANTS="${VARIANTS:-}"                         # q6, fast, q4, q8 (Qwen4 builds), glimmer, glimmer-uncensored (Muse Glimmer 1.5); default by memory
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
 LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
@@ -36,11 +36,12 @@ IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5
 # DFlash2 block drafter for Qwen4-35B-A3B (Apache-2.0), pinned to the revision measured in the README.
 DRAFTER_REPO="incoai/Qwen4-35B-A3B-DFlash2"
 DRAFTER_REV="c5a9152602aa9af9165e518f1df3aa09688217fe"
-# Meta's Muse Glimmer 1.5 (dense 30B, Apache-2.0): a community oQ4e build made with oMLX's quantizer, and Meta's
-# DFlash-2 drafter. Both pinned to the revisions measured in the README.
-GLIMMER_REPO="avi0n/Muse-Glimmer-1.5-30B-oQ4e"
-GLIMMER_REV="75a6a47b32421a5a3f1486032d15c6066a09437c"
-GLIMMER_NAME="Muse-Glimmer-1.5-30B-oQ4e"
+# Meta's Muse Glimmer 1.5 (dense 30B, Apache-2.0): Meta's quantization-aware-trained INT4 checkpoint, converted to MLX
+# without requantizing (tools/glimmer_int4_to_mlx.py), and Meta's DFlash-2 drafter. Pinned to the measured revisions.
+GLIMMER_REPO="meta-models/Muse-Glimmer-1.5-30B-INT4"
+GLIMMER_REV="a40eef960bfbb0afd41ced4ba1fc168f46d968bf"
+GLIMMER_NAME="Muse-Glimmer-1.5-30B-QAT4"
+GLIMMER_UNC_NAME="Muse-Glimmer-1.5-30B-QAT4-uncensored"
 GLIMMER_DRAFTER_REPO="meta-models/Muse-Glimmer-1.5-30B-assistant"
 GLIMMER_DRAFTER_REV="f8417c127ef82fd30337acd210ea2a89c9f9f65c"
 
@@ -54,6 +55,7 @@ say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 has_variant() { [[ ",$VARIANTS," == *",$1,"* ]]; }
 has_qwen() { has_variant q6 || has_variant fast || has_variant q4 || has_variant q8; }
+has_glimmer() { has_variant glimmer || has_variant glimmer-uncensored; }
 
 check_system() {
   say "Checking the Mac"
@@ -176,13 +178,24 @@ get_drafter() {
 }
 
 get_glimmer() {
-  has_variant glimmer || return 0
-  say "Getting Muse Glimmer 1.5 (19 GB) and its DFlash-2 drafter (5.2 GB)"
-  mkdir -p "$MODELS" "$GLIMMER_DRAFTER_DIR"
-  "$OMLX/.venv/bin/hf" download "$GLIMMER_REPO" --revision "$GLIMMER_REV" --local-dir "$MODELS/$GLIMMER_NAME" --exclude '*.py' >/dev/null
+  has_glimmer || return 0
+  local src="$PREFIX/glimmer-src/Muse-Glimmer-1.5-30B-INT4"
+  if ! [[ -f "$MODELS/$GLIMMER_NAME/config.json" ]] || { has_variant glimmer-uncensored && ! [[ -f "$MODELS/$GLIMMER_UNC_NAME/config.json" ]]; }; then
+    say "Getting Meta's Muse Glimmer 1.5 INT4 checkpoint (16 GB)"
+    "$OMLX/.venv/bin/hf" download "$GLIMMER_REPO" --revision "$GLIMMER_REV" --local-dir "$src" --exclude '*.py' >/dev/null
+  fi
+  if has_variant glimmer && ! [[ -f "$MODELS/$GLIMMER_NAME/config.json" ]]; then
+    say "Converting it to MLX (Meta's trained 4-bit codes, no requantization)"
+    "$PY" -I "$REPO/tools/glimmer_int4_to_mlx.py" "$src" "$MODELS/$GLIMMER_NAME" | tail -1
+  fi
+  if has_variant glimmer-uncensored && ! [[ -f "$MODELS/$GLIMMER_UNC_NAME/config.json" ]]; then
+    say "Building the uncensored variant (refusal direction removed)"
+    "$PY" -I "$REPO/tools/glimmer_int4_to_mlx.py" "$src" "$MODELS/$GLIMMER_UNC_NAME" --abliterate "$REPO/data/glimmer-1.5-refusal-direction.safetensors" | tail -1
+  fi
+  say "Getting the Muse Glimmer DFlash-2 drafter (5.2 GB)"
+  mkdir -p "$GLIMMER_DRAFTER_DIR"
   "$OMLX/.venv/bin/hf" download "$GLIMMER_DRAFTER_REPO" --revision "$GLIMMER_DRAFTER_REV" --local-dir "$GLIMMER_DRAFTER_DIR" --exclude '*.py' >/dev/null
-  [[ -f "$MODELS/$GLIMMER_NAME/model.safetensors.index.json" && -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer download failed"
-  echo "glimmer: $MODELS/$GLIMMER_NAME"
+  [[ -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer drafter download failed"
 }
 
 build_variants() {
@@ -289,10 +302,16 @@ configure_models() {
   if [[ "$DRAFTER" == "dflash2" ]]; then
     common="\"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$DRAFTER_DIR\", \"qwen4_ple_ssd_offload\": true"
   fi
+  # reasoning_effort low by default: Claude Code side requests and clients that send no effort reason briefly instead
+  # of at the template default xhigh (HumanEval was measured at low)
+  local gl_common="\"is_pinned\": false, \"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$GLIMMER_DRAFTER_DIR\", \"chat_template_kwargs\": {\"reasoning_effort\": \"low\"}"
   if has_variant glimmer; then
-    # low (HumanEval 97.0% measured at low): Claude Code side requests and clients that send no effort reason briefly instead of at the template default xhigh
-    set_model "$GLIMMER_NAME" "{\"model_alias\": \"glimmer\", \"is_default\": $(has_qwen && echo false || echo true), \"is_pinned\": false, \"mtp_enabled\": false, \"dflash_enabled\": true, \"dflash_draft_model\": \"$GLIMMER_DRAFTER_DIR\", \"chat_template_kwargs\": {\"reasoning_effort\": \"low\"}}"
+    set_model "$GLIMMER_NAME" "{\"model_alias\": \"glimmer\", \"is_default\": $(has_qwen && echo false || echo true), $gl_common}"
     echo "glimmer -> $GLIMMER_NAME"
+  fi
+  if has_variant glimmer-uncensored; then
+    set_model "$GLIMMER_UNC_NAME" "{\"model_alias\": \"glimmer-uncensored\", \"is_default\": $({ has_qwen || has_variant glimmer; } && echo false || echo true), $gl_common}"
+    echo "glimmer-uncensored -> $GLIMMER_UNC_NAME"
   fi
   has_qwen || return 0
   local default=""
@@ -318,11 +337,13 @@ install_launchers() {
   sed "s#127.0.0.1:11435#127.0.0.1:$PORT#g; s#com.rekar.qwen4-omlx#$LABEL#g" "$REPO/examples/claude-qwen" > "$HOME/.local/bin/claude-qwen"
   chmod +x "$HOME/.local/bin/claude-qwen"
   echo "claude-qwen -> ~/.local/bin/claude-qwen"
-  if has_variant glimmer; then
-    perl -pe 's/(=|--model )qwen4(?![-\w])/${1}glimmer/g' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-glimmer"
-    chmod +x "$HOME/.local/bin/claude-glimmer"
-    echo "claude-glimmer -> ~/.local/bin/claude-glimmer"
-  fi
+  local gl
+  for gl in glimmer glimmer-uncensored; do
+    has_variant "$gl" || continue
+    GL="$gl" perl -pe 's/(=|--model )qwen4(?![-\w])/$1$ENV{GL}/g' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-$gl"
+    chmod +x "$HOME/.local/bin/claude-$gl"
+    echo "claude-$gl -> ~/.local/bin/claude-$gl"
+  done
   mkdir -p "$HOME/.codex"
   if [[ ! -f "$HOME/.codex/qwen.config.toml" ]]; then
     cat > "$HOME/.codex/qwen.config.toml" <<EOF
@@ -355,7 +376,8 @@ EOF
     {"name": "qwen4-fast", "context_limit": 262144},
     {"name": "qwen4-q8", "context_limit": 262144},
     {"name": "qwen4-q4", "context_limit": 262144},
-    {"name": "glimmer", "context_limit": 262144}
+    {"name": "glimmer", "context_limit": 262144},
+    {"name": "glimmer-uncensored", "context_limit": 262144}
   ],
   "supports_streaming": true,
   "requires_auth": false
@@ -368,7 +390,7 @@ smoke_test() {
   say "Smoke test"
   local t0 t1 out
   t0=$("$PY" -c 'import time; print(time.time())')
-  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "'"$(has_qwen && echo qwen4 || echo glimmer)"'",
+  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "'"$(has_qwen && echo qwen4 || { has_variant glimmer && echo glimmer || echo glimmer-uncensored; })"'",
     "messages": [{"role": "user", "content": "Write a Python function that checks whether a number is prime, with a docstring."}],
     "max_tokens": 300, "temperature": 0, "chat_template_kwargs": {"enable_thinking": false}}') || die "chat request failed"
   t1=$("$PY" -c 'import time; print(time.time())')
@@ -376,7 +398,8 @@ smoke_test() {
   echo
   local launchers="claude-qwen   |   codex --profile qwen"
   has_variant glimmer && launchers="$launchers   |   claude-glimmer"
-  has_qwen || launchers="claude-glimmer   |   codex --profile qwen -m glimmer"
+  has_variant glimmer-uncensored && launchers="$launchers   |   claude-glimmer-uncensored"
+  has_qwen || launchers="${launchers#claude-qwen   |   codex --profile qwen   |   }"
   echo "Done. Try: $launchers   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
 }
 
