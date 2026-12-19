@@ -1,10 +1,15 @@
 #!/bin/bash
-# qwen4-mac-turbo doctor: checks the installed stack and prints a report to paste into an issue.
+# mac-agent-turbo doctor: checks the installed stack and prints a report to paste into an issue.
 #   ./doctor.sh            (same PREFIX / PORT variables as install.sh)
 set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"
+if [[ -z "${PREFIX:-}" ]]; then
+  if [[ -d "$HOME/qwen4-mac-turbo" ]]; then PREFIX="$HOME/qwen4-mac-turbo"; else PREFIX="$HOME/mac-agent-turbo"; fi
+fi
+if [[ -z "${LABEL:-}" ]]; then
+  if [[ -f "$HOME/Library/LaunchAgents/com.qwen4-mac-turbo.omlx.plist" ]]; then LABEL="com.qwen4-mac-turbo.omlx"; else LABEL="com.mac-agent-turbo.omlx"; fi
+fi
 PORT="${PORT:-11435}"
 OMLX="${OMLX:-$PREFIX/omlx}"
 PY="$OMLX/.venv/bin/python"
@@ -13,7 +18,7 @@ ok() { printf '  [ok]   %s\n' "$*"; }
 warn() { printf '  [warn] %s\n' "$*"; }
 bad() { printf '  [FAIL] %s\n' "$*"; }
 
-echo "qwen4-mac-turbo doctor ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+echo "mac-agent-turbo doctor ($(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || echo unknown))"
 
 echo "Mac"
 echo "  $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
@@ -62,7 +67,7 @@ if health=$(curl -sf -m 5 "$BASE/health"); then
     "$PY" -c "import json, sys; u = json.loads(sys.argv[1])['usage']; print(f\"  [ok]   {u['completion_tokens']} tokens, {u.get('generation_tokens_per_second', 0):.0f} tok/s decode\")" "$out"
   else bad "chat request failed"; fi
 else
-  bad "no server on $BASE (launchctl print gui/$(id -u)/com.qwen4-mac-turbo.omlx, or check the log)"
+  bad "no server on $BASE (launchctl print gui/$(id -u)/$LABEL, or check the log)"
 fi
 
 echo "Launchers"

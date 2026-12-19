@@ -1,5 +1,5 @@
 #!/bin/bash
-# qwen4-mac-turbo installer: Qwen4-35B-A3B (abliterated) on an Apple Silicon Mac through a patched oMLX,
+# mac-agent-turbo installer: Qwen4-35B-A3B (abliterated) on an Apple Silicon Mac through a patched oMLX,
 # with the 6-bit build as the default model, a launchd service, and launchers for Claude Code, Codex and Goose.
 #
 #   ./install.sh                         # everything, defaults below
@@ -13,14 +13,19 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-PREFIX="${PREFIX:-$HOME/qwen4-mac-turbo}"       # oMLX source, venv and build files
+# oMLX source, venv and build files. Installs made before the rename to mac-agent-turbo keep ~/qwen4-mac-turbo.
+if [[ -z "${PREFIX:-}" ]]; then
+  if [[ -d "$HOME/qwen4-mac-turbo" ]]; then PREFIX="$HOME/qwen4-mac-turbo"; else PREFIX="$HOME/mac-agent-turbo"; fi
+fi
 MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
 PORT="${PORT:-11435}"
 API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
 VARIANTS="${VARIANTS:-}"                         # q6, fast, q4, q8 (Qwen4 builds), glimmer, glimmer-uncensored (Muse Glimmer 1.5); default by memory
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
-LABEL="${LABEL:-com.qwen4-mac-turbo.omlx}"
+if [[ -z "${LABEL:-}" ]]; then                     # launchd label; earlier installs keep the old one
+  if [[ -f "$HOME/Library/LaunchAgents/com.qwen4-mac-turbo.omlx.plist" ]]; then LABEL="com.qwen4-mac-turbo.omlx"; else LABEL="com.mac-agent-turbo.omlx"; fi
+fi
 DRAFTER="${DRAFTER:-dflash2}"                    # dflash2 (0.79 GB block drafter, faster) or mtp (the model's own head)
 
 OMLX_GIT="https://github.com/jundot/omlx.git"
@@ -31,7 +36,7 @@ Q6_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6w-mtp"
 FAST_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6e4d6-mtp"
 Q4_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ4w-mtp"
 # Activation importance of the 8-bit model on oMLX's calibration set; collecting it needs ~40 GB and ~20 min.
-IMATRIX_URL="https://github.com/RekarBotany/qwen4-mac-turbo/releases/download/v1.1.0/imatrix8.npz"
+IMATRIX_URL="https://github.com/RekarBotany/mac-agent-turbo/releases/download/v1.1.0/imatrix8.npz"
 IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5"
 # DFlash2 block drafter for Qwen4-35B-A3B (Apache-2.0), pinned to the revision measured in the README.
 DRAFTER_REPO="incoai/Qwen4-35B-A3B-DFlash2"

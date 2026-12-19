@@ -1,4 +1,4 @@
-# qwen4-mac-turbo
+# mac-agent-turbo
 
 Run Qwen4-35B-A3B, and Meta's new Muse Glimmer 1.5, on an Apple Silicon Mac as a local backend for Claude Code and Codex: one installer, measured end to end on real agent tasks, every patch and tool included.
 
@@ -34,7 +34,7 @@ Raw decode, real time, not sped up: `tools/demo_stream.py` against the installed
 On an Apple Silicon Mac with 32 GB or more, Python 3.13 and Xcode:
 
 ```sh
-git clone https://github.com/RekarBotany/qwen4-mac-turbo && cd qwen4-mac-turbo
+git clone https://github.com/RekarBotany/mac-agent-turbo && cd mac-agent-turbo
 ./install.sh                          # the best build for this Mac's memory
 VARIANTS=q6,fast,q8 ./install.sh      # 64 GB+: also the 4/6/8 speed build and the 8-bit source
 VARIANTS=q6,glimmer ./install.sh      # also Meta's Muse Glimmer 1.5 30B, official 4-bit: stronger, ~3x slower
