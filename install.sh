@@ -37,19 +37,20 @@ IMATRIX_SHA256="71cf0cb64bb15440121221945f4ea91c3364d836cb780dad99e3c94437ed15c5
 DRAFTER_REPO="incoai/Qwen4-35B-A3B-DFlash2"
 DRAFTER_REV="c5a9152602aa9af9165e518f1df3aa09688217fe"
 # Meta's Muse Glimmer 1.5 (dense 30B, Apache-2.0): Meta's quantization-aware-trained INT4 checkpoint, converted to MLX
-# without requantizing (tools/glimmer_int4_to_mlx.py), and Meta's DFlash-2 drafter. Pinned to the measured revisions.
+# without requantizing (tools/glimmer_int4_to_mlx.py), and Meta's INT4 DFlash-2 drafter, repacked the same way
+# (tools/glimmer_drafter_int4_to_mlx.py). Pinned to the measured revisions.
 GLIMMER_REPO="meta-models/Muse-Glimmer-1.5-30B-INT4"
 GLIMMER_REV="a40eef960bfbb0afd41ced4ba1fc168f46d968bf"
 GLIMMER_NAME="Muse-Glimmer-1.5-30B-QAT4"
 GLIMMER_UNC_NAME="Muse-Glimmer-1.5-30B-QAT4-uncensored"
-GLIMMER_DRAFTER_REPO="meta-models/Muse-Glimmer-1.5-30B-assistant"
-GLIMMER_DRAFTER_REV="f8417c127ef82fd30337acd210ea2a89c9f9f65c"
+GLIMMER_DRAFTER_REPO="meta-models/Muse-Glimmer-1.5-30B-INT4-assistant"
+GLIMMER_DRAFTER_REV="1966a87abdb368b106ae19d1382667ecf6d0b928"
 
 OMLX="$PREFIX/omlx"
 PY="$OMLX/.venv/bin/python"
 BASE="http://127.0.0.1:$PORT"
 DRAFTER_DIR="$PREFIX/drafters/Qwen4-35B-A3B-DFlash2"   # outside $MODELS so it is not listed as a model
-GLIMMER_DRAFTER_DIR="$PREFIX/drafters/Muse-Glimmer-1.5-30B-assistant"
+GLIMMER_DRAFTER_DIR="$PREFIX/drafters/Muse-Glimmer-1.5-30B-INT4-assistant-MLX"
 
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -193,10 +194,13 @@ get_glimmer() {
     say "Building the uncensored variant (refusal direction removed)"
     "$PY" -I "$REPO/tools/glimmer_int4_to_mlx.py" "$src" "$MODELS/$GLIMMER_UNC_NAME" --abliterate "$REPO/data/glimmer-1.5-refusal-direction.safetensors" | tail -1
   fi
-  say "Getting the Muse Glimmer DFlash-2 drafter (5.2 GB)"
-  mkdir -p "$GLIMMER_DRAFTER_DIR"
-  "$OMLX/.venv/bin/hf" download "$GLIMMER_DRAFTER_REPO" --revision "$GLIMMER_DRAFTER_REV" --local-dir "$GLIMMER_DRAFTER_DIR" --exclude '*.py' >/dev/null
-  [[ -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer drafter download failed"
+  if ! [[ -f "$GLIMMER_DRAFTER_DIR/config.json" ]]; then
+    say "Getting Meta's INT4 Muse Glimmer DFlash-2 drafter (1.75 GB) and repacking it for MLX"
+    local dsrc="$PREFIX/glimmer-src/Muse-Glimmer-1.5-30B-INT4-assistant"
+    "$OMLX/.venv/bin/hf" download "$GLIMMER_DRAFTER_REPO" --revision "$GLIMMER_DRAFTER_REV" --local-dir "$dsrc" --exclude '*.py' >/dev/null
+    "$PY" -I "$REPO/tools/glimmer_drafter_int4_to_mlx.py" "$dsrc" "$GLIMMER_DRAFTER_DIR" | tail -1
+  fi
+  [[ -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer drafter download or repack failed"
 }
 
 build_variants() {
