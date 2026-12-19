@@ -1,0 +1,60 @@
+diff --git a/omlx/adapter/muse_glimmer.py b/omlx/adapter/muse_glimmer.py
+index 1cd4e0b..6035eff 100644
+--- a/omlx/adapter/muse_glimmer.py
++++ b/omlx/adapter/muse_glimmer.py
+@@ -58,6 +58,9 @@ _RECIPIENT_RE = re.compile(r"\bto=([^\s<]+)")
+ # heavily quantized checkpoint emitting plain text); flush it as visible
+ # text so streaming keeps working instead of buffering to finalize.
+ _HEAD_FLUSH_LIMIT = 96
++# A header that is still "[assistant] to=<recipient>" is never off-protocol, however long: Claude Code's MCP tool names
++# run past 96 characters (and Glimmer sometimes writes one twice, "name.name").
++_HEADER_IN_PROGRESS_RE = re.compile(r"\s*(?:assistant)?\s*(?:to=[^\s<]*)?")
+ 
+ _INVOKE_RE = re.compile(
+     r'<atem:invoke\s+name="([^"]+)"\s*>(.*?)(?:</atem:invoke>|\Z)',
+@@ -101,7 +104,7 @@ class _MuseChannelSplitter:
+         # Header: buffer until <|message|> classifies it — but bail out to
+         # the text channel if it grows implausibly long (off-protocol).
+         self._head += text
+-        if len(self._head) > _HEAD_FLUSH_LIMIT:
++        if len(self._head) > _HEAD_FLUSH_LIMIT and not _HEADER_IN_PROGRESS_RE.fullmatch(self._head):
+             head, self._head = self._head, ""
+             self._channel = "text"
+             return head, head
+@@ -257,6 +260,15 @@ def _coerce_param_value(raw: str, schema: dict[str, Any] | None) -> Any:
+         return raw
+ 
+ 
++def _resolve_tool_name(name: str, known: set[str]) -> str:
++    """Glimmer's tool prompt addresses namespace members as "namespace.function", and the model sometimes writes a
++    plain function that way too ("name.name", "functions.name"); map such a name to the known function it ends with."""
++    if name in known or "." not in name:
++        return name
++    tail = name.rsplit(".", 1)[1]
++    return tail if tail in known else name
++
++
+ def _extract_tool_calls(
+     raw_text: str, tools: list[dict] | None
+ ) -> list[dict[str, str]]:
+@@ -273,6 +285,11 @@ def _extract_tool_calls(
+     prepend then yields ``assistantto=bash...``.
+     """
+     schemas = _tool_param_schemas(tools)
++    known = {
++        (t.get("function") if isinstance(t.get("function"), dict) else t).get("name")
++        for t in tools or []
++        if isinstance(t, dict)
++    }
+     tool_calls: list[dict[str, str]] = []
+ 
+     search_text = _MUSE_START + "assistant" + raw_text
+@@ -296,7 +313,7 @@ def _extract_tool_calls(
+         if recipient in ("self", "user"):
+             continue
+         for invoke in _INVOKE_RE.finditer(body):
+-            name = invoke.group(1)
++            name = _resolve_tool_name(invoke.group(1), known)
+             arguments: dict[str, Any] = {}
+             for param in _PARAM_RE.finditer(invoke.group(2)):
+                 arguments[param.group(1)] = _coerce_param_value(

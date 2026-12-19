@@ -115,6 +115,7 @@ patch_omlx() {
   apply_patch omlx-anthropic-cache-friendly.patch
   apply_patch omlx-reply-tail.patch
   apply_patch omlx-anthropic-thinking-opt-in.patch
+  apply_patch omlx-glimmer-tool-names.patch
   # verify-kernel tiling measured on a 40-core M3 Max; other chips keep oMLX's own value
   if [[ "$(sysctl -n machdep.cpu.brand_string)" == "Apple M3 Max" ]]; then
     apply_patch omlx-m3max-row-sharing.patch
