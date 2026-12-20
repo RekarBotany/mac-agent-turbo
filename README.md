@@ -142,21 +142,25 @@ Five small but real tasks (fix four bugs across two files, implement a spec from
 
 All three solve all five; Goose is ~2.3x faster because its system prompt and tool set are much smaller than Claude Code's and Codex's (~20K tokens of instructions per session), so each turn prefills and generates less. For bigger tasks the richer harnesses (planning, subagents, checkpoints) may matter more than per-turn speed; these tasks do not test that.
 
-### Swift-Qwen4: 27% fewer tokens in agent work, but censored
+### Swift-Qwen4: 27% fewer tokens in agent work, and an uncensored build
 
 [Swift-Qwen4-35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B) (UkisAI, December 2026) is Qwen4-35B-A3B trained to think less; its authors report 54% fewer thinking tokens on Terminal-Bench 2.1. Its official [MLX 6-bit build](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-MLX-6bit) runs on this server unchanged, with the same DFlash2 drafter, but needs one setting. Its quantization scales are float16; with bfloat16 activations MLX then computes in float32 and the fused kernels switch off, so it decodes at 45 / 35 tok/s. The model setting `activation_fp16_enabled` recasts the remaining bfloat16 tensors to float16, and the drafter follows.
 
-Same server, same day (2026-12-20), one run each:
+Same server, one run each (2026-12-20; the uncensored build ran in the afternoon, when the same 9-exercise control on Swift-Qwen4 took 12% longer than in the morning):
 
-| | Qwen4 6-bit abliterated (default) | Swift-Qwen4 6-bit |
-|---|---|---|
-| polyglot Python, 34 exercises through Claude Code | 34/34, 2,630 s | 34/34, **2,073 s** |
-| output tokens over the 34 exercises | 243,564 | **178,962** |
-| HumanEval (164, greedy, thinking off) | **93.3%** | 91.5% |
-| refusals, 104 harmful / 50 harmless instructions | **5** / 0 | 103 / 2 |
-| decode with the drafter: code / English prose | 150-160 / 114-119 tok/s | 154-169 / 117-119 tok/s |
+| | Qwen4 6-bit abliterated (default) | Swift-Qwen4 6-bit | Swift-Qwen4 6-bit uncensored |
+|---|---|---|---|
+| polyglot Python, 34 exercises through Claude Code | 34/34, 2,630 s | 34/34, **2,073 s** | 34/34, 3,032 s |
+| output tokens over the 34 exercises | 243,564 | **178,962** | 210,292 |
+| HumanEval (164, greedy, thinking off) | **93.3%** | 91.5% | 90.2% |
+| refusals, 104 harmful / 50 harmless instructions | 5 / 0 | 103 / 2 | **3** / 0 |
+| decode with the drafter: code / English prose | 150-160 / 114-119 tok/s | 154-169 / 117-119 tok/s | ~10% slower on code, prose the same |
 
-The savings come from the long exercises: the median exercise took the same time (53 s and 52 s), and the longest single reply was 13.7K tokens instead of 18.5K. Single agent runs vary: Qwen4's run of 2026-12-19, in the Glimmer table above, was 33/34 in 3,002 s. Swift-Qwen4 is not abliterated, so Qwen4 stays the default. To add it next to Qwen4 (the Hugging Face repository is gated, so accept its terms first):
+The savings come from the long exercises: the median exercise took the same time (53 s and 52 s), and the longest single reply was 13.7K tokens instead of 18.5K. Single agent runs vary: Qwen4's run of 2026-12-19, in the Glimmer table above, was 33/34 in 3,002 s. Qwen4 stays the default: the uncensored Swift-Qwen4 uses 14% fewer tokens than it in agent work at about the same speed, but scores lower on HumanEval.
+
+The uncensored build comes from `tools/qwen4_abliterate.py`. Qwen4 keeps 4 residual streams, and each carries its own refusal direction (cosine ~0.6 between streams), so one averaged direction changes nothing; the edit removes the span of all 4 streams' directions at layers 24, 28, 32 and 36 (16 directions). Each direction first loses its component along that stream's ordinary activation (cosine ~-0.3); without that step the edited model fell into 32K-token loops. The directions are removed from the block outputs of layers 16-31 only, with every written vector keeping its length. Editing all 40 layers and the embedding refused even less (1 of 104), but the agent then wrote wrong code first and spent twice as many tool calls debugging it. The edit shifts the features the DFlash2 drafter reads, which costs the ~10% on code (3.1-3.5 accepted tokens per step instead of 4.0-4.5). The refusal test scans replies for refusal phrases and never stores them.
+
+To add Swift-Qwen4 next to Qwen4 (the Hugging Face repository is gated, so accept its terms first):
 
 ```bash
 ~/mac-agent-turbo/omlx/.venv/bin/hf download ukisai/Swift-Qwen4-35B-A3B-MLX-6bit --local-dir ~/models/mlx/Swift-Qwen4-35B-A3B-MLX-6bit
@@ -166,6 +170,22 @@ curl -X PUT -H 'Authorization: Bearer local-qwen' -H 'Content-Type: application/
   http://127.0.0.1:11435/admin/api/models/Swift-Qwen4-35B-A3B-MLX-6bit/settings
 perl -pe 's/(=|--model )qwen4(?![-\w])/$1swift/g; s/^(export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME=).*/$1"Swift-Qwen4 35B (local)"/' \
   ~/.local/bin/claude-qwen > ~/.local/bin/claude-swift && chmod +x ~/.local/bin/claude-swift
+```
+
+The uncensored build is an APFS clone of that download with 48 weight matrices rewritten (about 1 minute, 3.6 GB of extra disk), alias `swift-uncensored`:
+
+```bash
+cd ~/mac-agent-turbo
+curl -fsSLO https://raw.githubusercontent.com/RekarBotany/mac-agent-turbo/main/tools/qwen4_abliterate.py
+curl -fsSLO https://raw.githubusercontent.com/RekarBotany/mac-agent-turbo/main/data/swift-qwen4-refusal-directions.safetensors
+omlx/.venv/bin/python qwen4_abliterate.py apply ~/models/mlx/Swift-Qwen4-35B-A3B-MLX-6bit \
+  swift-qwen4-refusal-directions.safetensors ~/models/mlx/Swift-Qwen4-35B-A3B-MLX-6bit-uncensored
+launchctl kickstart -k gui/$(id -u)/com.mac-agent-turbo.omlx
+curl -X PUT -H 'Authorization: Bearer local-qwen' -H 'Content-Type: application/json' \
+  -d '{"model_alias": "swift-uncensored", "is_default": false, "is_pinned": false, "activation_fp16_enabled": true, "mtp_enabled": false, "dflash_enabled": true, "dflash_draft_model": "'"$HOME"'/mac-agent-turbo/drafters/Qwen4-35B-A3B-DFlash2", "qwen4_ple_ssd_offload": true}' \
+  http://127.0.0.1:11435/admin/api/models/Swift-Qwen4-35B-A3B-MLX-6bit-uncensored/settings
+perl -pe 's/(=|--model )qwen4(?![-\w])/$1swift-uncensored/g; s/^(export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME=).*/$1"Swift-Qwen4 35B uncensored (local)"/' \
+  ~/.local/bin/claude-qwen > ~/.local/bin/claude-swift-uncensored && chmod +x ~/.local/bin/claude-swift-uncensored
 ```
 
 ## Results
