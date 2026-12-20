@@ -142,6 +142,32 @@ Five small but real tasks (fix four bugs across two files, implement a spec from
 
 All three solve all five; Goose is ~2.3x faster because its system prompt and tool set are much smaller than Claude Code's and Codex's (~20K tokens of instructions per session), so each turn prefills and generates less. For bigger tasks the richer harnesses (planning, subagents, checkpoints) may matter more than per-turn speed; these tasks do not test that.
 
+### Swift-Qwen4: 27% fewer tokens in agent work, but censored
+
+[Swift-Qwen4-35B-A3B](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B) (UkisAI, December 2026) is Qwen4-35B-A3B trained to think less; its authors report 54% fewer thinking tokens on Terminal-Bench 2.1. Its official [MLX 6-bit build](https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-MLX-6bit) runs on this server unchanged, with the same DFlash2 drafter, but needs one setting. Its quantization scales are float16; with bfloat16 activations MLX then computes in float32 and the fused kernels switch off, so it decodes at 45 / 35 tok/s. The model setting `activation_fp16_enabled` recasts the remaining bfloat16 tensors to float16, and the drafter follows.
+
+Same server, same day (2026-12-20), one run each:
+
+| | Qwen4 6-bit abliterated (default) | Swift-Qwen4 6-bit |
+|---|---|---|
+| polyglot Python, 34 exercises through Claude Code | 34/34, 2,630 s | 34/34, **2,073 s** |
+| output tokens over the 34 exercises | 243,564 | **178,962** |
+| HumanEval (164, greedy, thinking off) | **93.3%** | 91.5% |
+| refusals, 104 harmful / 50 harmless instructions | **5** / 0 | 103 / 2 |
+| decode with the drafter: code / English prose | 150-160 / 114-119 tok/s | 154-169 / 117-119 tok/s |
+
+The savings come from the long exercises: the median exercise took the same time (53 s and 52 s), and the longest single reply was 13.7K tokens instead of 18.5K. Single agent runs vary: Qwen4's run of 2026-12-19, in the Glimmer table above, was 33/34 in 3,002 s. Swift-Qwen4 is not abliterated, so Qwen4 stays the default. To add it next to Qwen4 (the Hugging Face repository is gated, so accept its terms first):
+
+```bash
+~/mac-agent-turbo/omlx/.venv/bin/hf download ukisai/Swift-Qwen4-35B-A3B-MLX-6bit --local-dir ~/models/mlx/Swift-Qwen4-35B-A3B-MLX-6bit
+launchctl kickstart -k gui/$(id -u)/com.mac-agent-turbo.omlx   # the server lists new models at start
+curl -X PUT -H 'Authorization: Bearer local-qwen' -H 'Content-Type: application/json' \
+  -d '{"model_alias": "swift", "is_default": false, "is_pinned": false, "activation_fp16_enabled": true, "mtp_enabled": false, "dflash_enabled": true, "dflash_draft_model": "'"$HOME"'/mac-agent-turbo/drafters/Qwen4-35B-A3B-DFlash2", "qwen4_ple_ssd_offload": true}' \
+  http://127.0.0.1:11435/admin/api/models/Swift-Qwen4-35B-A3B-MLX-6bit/settings
+perl -pe 's/(=|--model )qwen4(?![-\w])/$1swift/g; s/^(export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME=).*/$1"Swift-Qwen4 35B (local)"/' \
+  ~/.local/bin/claude-qwen > ~/.local/bin/claude-swift && chmod +x ~/.local/bin/claude-swift
+```
+
 ## Results
 
 Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode speed only (first to last token), one machine (M3 Max, macOS 27.2 beta), same Qwen4-35B-A3B abliterated weights at ~8.5 bits:
