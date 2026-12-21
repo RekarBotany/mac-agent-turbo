@@ -208,7 +208,7 @@ Two findings explain the gap. MLX decodes this model 37% faster than llama.cpp's
 
 ## Path A: oMLX (fastest)
 
-1. Install [oMLX](https://github.com/jundot/omlx) (DMG, Homebrew, or from source with `make install`), version 0.8.5 or newer for Qwen4.
+1. Install [oMLX](https://github.com/jundot/omlx) (DMG, Homebrew, or from source with `make install`), version 0.8.5 or newer for Qwen4 (0.8.7 or newer for Mistral 5 Nano).
 2. Download the MLX checkpoint with the MTP head, for example `mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp` (or the stock `mlx-community/Qwen4-35B-A3B-oQ8e-mtp`).
 3. Turn on speculative decoding with the default adaptive depth: either the DFlash2 drafter (download [incoai/Qwen4-35B-A3B-DFlash2](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2), then `PUT /admin/api/models/<id>/settings` with `{"mtp_enabled": false, "dflash_enabled": true, "dflash_draft_model": "<drafter dir>"}`; faster, see below) or the model's own MTP head (`{"mtp_enabled": true}`). Do not set a fixed depth.
 4. Point Claude Code (`examples/claude-qwen`, it uses the Anthropic API at `/v1/messages`) and Codex (`wire_api = "responses"`) at the server. `examples/com.example.qwen4-omlx.plist` runs it as a launchd service on port 11435.
@@ -360,7 +360,9 @@ A 16-row verify costs about as much per token as an 8-row one, so wider windows 
 
 ### Upstream oMLX moves fast
 
-The installer pins oMLX `77373c9` (Dec 17). Moving from `cfb5c53` (Dec 13) to it took the patches unchanged and made long-context decode faster on the same 6-bit model (upstream's new Qwen4 QSA verify path), plus a Qwen tool-calling fix for agents:
+The installer pins oMLX v0.8.7 (`70b48f6`, Dec 19). Mistral 5 Nano support arrived in v0.8.6, and v0.8.7 fixes how its `reasoning_effort` is mapped and how its prefill state is stored. All eight patches apply to it unchanged, and re-running `install.sh` on an older install takes them back out before moving to the new pin. On Qwen4 it matches `77373c9` within run-to-run noise. Two rounds alternating between the two servers (`bench/bench_api.py`, 3 runs each), gave code at 134-151 tok/s on `77373c9` and 140-151 tok/s on v0.8.7, and prose at 106-116 tok/s and 113-116 tok/s.
+
+The earlier move, from `cfb5c53` (Dec 13) to `77373c9` (Dec 17), also took the patches unchanged and made long-context decode faster on the same 6-bit model (upstream's new Qwen4 QSA verify path), plus a Qwen tool-calling fix for agents:
 
 | prompt length | `cfb5c53` | `77373c9` |
 |---|---|---|

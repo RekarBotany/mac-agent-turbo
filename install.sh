@@ -29,7 +29,7 @@ fi
 DRAFTER="${DRAFTER:-dflash2}"                    # dflash2 (0.79 GB block drafter, faster) or mtp (the model's own head)
 
 OMLX_GIT="https://github.com/jundot/omlx.git"
-OMLX_REF="77373c9fd207f787f75215e9900079a5dd9d6b4a"   # the commit these patches were made and measured on
+OMLX_REF="70b48f6a02321430db2276d0fd7d0454724db2a0"   # v0.8.7, the release these patches were measured on (Mistral 5 Nano needs 0.8.6+)
 HF_REPO="mlx-community/Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 SRC_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ8e-mtp"
 Q6_NAME="Huihui-Qwen4-35B-A3B-abliterated-oQ6w-mtp"
@@ -95,6 +95,7 @@ install_omlx() {
   [[ -d "$OMLX/.git" ]] || git clone --quiet "$OMLX_GIT" "$OMLX"
   git -C "$OMLX" fetch --quiet origin "$OMLX_REF" 2>/dev/null || true
   if [[ "$(git -C "$OMLX" rev-parse HEAD)" != "$OMLX_REF" ]]; then
+    git -C "$OMLX" diff --quiet || unpatch_omlx
     git -C "$OMLX" diff --quiet || die "$OMLX has local changes and is not at $OMLX_REF; move it away or set PREFIX"
     git -C "$OMLX" checkout --quiet "$OMLX_REF"
   fi
@@ -108,6 +109,18 @@ install_omlx() {
       make -C "$OMLX" install-no-kernels PYTHON="$PY"
     fi
   fi
+}
+
+OMLX_PATCHES=(omlx-skip-namespace-tools omlx-mtp-draft-vocab omlx-anthropic-cache-friendly omlx-reply-tail
+  omlx-anthropic-thinking-opt-in omlx-glimmer-tool-names omlx-glimmer-verify-speed omlx-m3max-row-sharing)
+
+# an install made at an older OMLX_REF: take this repo's patches back out (newest first) so the checkout can move
+unpatch_omlx() {
+  local i p
+  for (( i=${#OMLX_PATCHES[@]}; i>0; i-- )); do
+    p="$REPO/patches/${OMLX_PATCHES[i-1]}.patch"
+    git -C "$OMLX" apply --reverse --check "$p" 2>/dev/null && git -C "$OMLX" apply --reverse "$p" && echo "removed for the upgrade: ${OMLX_PATCHES[i-1]}"
+  done
 }
 
 apply_patch() {
