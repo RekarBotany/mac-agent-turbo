@@ -7,6 +7,7 @@
 #   VARIANTS=q4 ./install.sh             # 4-bit only (the default on 32-47 GB Macs)
 #   VARIANTS=q6,glimmer ./install.sh     # also Meta's Muse Glimmer 1.5 30B, official 4-bit (alias glimmer, launcher claude-glimmer)
 #   VARIANTS=glimmer-uncensored ./install.sh   # Glimmer with its refusal direction removed (alias/launcher glimmer-uncensored)
+#   VARIANTS=q6,nano-uncensored ./install.sh   # also Mistral 5 Nano 95B-A7B, abliterated, 4-bit (56 GB; 96 GB+ Macs)
 #   MODEL_SRC=/path/to/oQ8e ./install.sh # reuse an already downloaded 8-bit checkpoint
 #
 # Re-running is safe: finished steps are skipped.
@@ -20,7 +21,7 @@ fi
 MODELS="${MODELS:-$HOME/models/mlx}"             # directory the server serves models from
 PORT="${PORT:-11435}"
 API_KEY="${API_KEY:-local-qwen}"                 # admin key; inference on 127.0.0.1 needs none
-VARIANTS="${VARIANTS:-}"                         # q6, fast, q4, q8 (Qwen4 builds), glimmer, glimmer-uncensored (Muse Glimmer 1.5); default by memory
+VARIANTS="${VARIANTS:-}"                         # q6, fast, q4, q8 (Qwen4 builds), glimmer, glimmer-uncensored (Muse Glimmer 1.5), nano-uncensored; default by memory
 MODEL_SRC="${MODEL_SRC:-}"
 NO_LAUNCHD="${NO_LAUNCHD:-0}"                    # 1: run the server in the background instead of a launchd job
 if [[ -z "${LABEL:-}" ]]; then                     # launchd label; earlier installs keep the old one
@@ -50,6 +51,11 @@ GLIMMER_NAME="Muse-Glimmer-1.5-30B-QAT4"
 GLIMMER_UNC_NAME="Muse-Glimmer-1.5-30B-QAT4-uncensored"
 GLIMMER_DRAFTER_REPO="meta-models/Muse-Glimmer-1.5-30B-INT4-assistant"
 GLIMMER_DRAFTER_REV="1966a87abdb368b106ae19d1382667ecf6d0b928"
+# Mistral 5 Nano (95B MoE, ~7B active; Mistral 5 Ecosystem licence: a separate commercial licence is needed above
+# $1B revenue or for model-as-a-service), abliterated by kitaniai, oQ4e quant with its MTP head by KeyAI-LLM.
+NANO_REPO="KeyAI-LLM/NemoChonk-Nano-95B-A7B-Abliterated-oQ4e-mtp"
+NANO_REV="e60b91d986848e19589ea0a0f2052a61561f3f58"
+NANO_NAME="NemoChonk-Nano-95B-A7B-Abliterated-oQ4e-mtp"
 
 OMLX="$PREFIX/omlx"
 PY="$OMLX/.venv/bin/python"
@@ -64,6 +70,8 @@ has_qwen() { has_variant q6 || has_variant fast || has_variant q4 || has_variant
 # Glimmer launchers keep Qwen4 loaded for subagents and background requests when both fit comfortably
 glimmer_split() { has_qwen && { has_variant glimmer || has_variant glimmer-uncensored; } && (( ${MEM_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 ))} >= 96 )); }
 has_glimmer() { has_variant glimmer || has_variant glimmer-uncensored; }
+# Nano (57 GB resident) plus Qwen4 (29 GB) fit under the aggressive memory ceiling only on 128 GB Macs
+nano_split() { has_qwen && has_variant nano-uncensored && (( ${MEM_GB:-$(( $(sysctl -n hw.memsize) / 1073741824 ))} >= 128 )); }
 
 check_system() {
   say "Checking the Mac"
@@ -79,6 +87,7 @@ check_system() {
     if (( mem_gb < 48 )) && { has_variant q6 || has_variant fast; }; then die "on a $mem_gb GB Mac use VARIANTS=q4"; fi
     ! has_variant q6 || echo "warning: the 6-bit model needs ~31 GB of GPU memory; fast or q4 fit a $mem_gb GB Mac better"
   fi
+  if has_variant nano-uncensored && (( mem_gb < 96 )); then die "Mistral 5 Nano needs ~60 GB of GPU memory; this Mac has $mem_gb GB"; fi
   echo "variants: $VARIANTS"
   command -v git >/dev/null || die "git is missing (xcode-select --install)"
   PYTHON313="$(command -v python3.13 || true)"
@@ -224,6 +233,15 @@ get_glimmer() {
   [[ -f "$GLIMMER_DRAFTER_DIR/model.safetensors" ]] || die "Glimmer drafter download or repack failed"
 }
 
+get_nano() {
+  has_variant nano-uncensored || return 0
+  [[ -f "$MODELS/$NANO_NAME/model-00012-of-00012.safetensors" ]] && return 0
+  say "Getting Mistral 5 Nano, abliterated, oQ4e (56 GB)"
+  mkdir -p "$MODELS"
+  "$OMLX/.venv/bin/hf" download "$NANO_REPO" --revision "$NANO_REV" --local-dir "$MODELS/$NANO_NAME" --exclude '*.py' >/dev/null
+  [[ -f "$MODELS/$NANO_NAME/model-00012-of-00012.safetensors" ]] || die "Nano download failed"
+}
+
 build_variants() {
   local tools="$REPO/tools" work="$PREFIX/build" imatrix="$PREFIX/build/imatrix8.npz"
   mkdir -p "$work"
@@ -324,7 +342,7 @@ configure_models() {
   say "Configuring model names and the $DRAFTER drafter"
   curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
     -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
-  if glimmer_split; then  # both models stay loaded (~50 GB); the balanced tier throttles prefill at that size
+  if glimmer_split || has_variant nano-uncensored; then  # two models stay loaded (or Nano alone, 57 GB); the balanced tier throttles prefill at that size
     curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
       -d '{"memory_guard_tier": "aggressive"}' "$BASE/admin/api/global-settings" >/dev/null || true
   fi
@@ -342,6 +360,10 @@ configure_models() {
   if has_variant glimmer-uncensored; then
     set_model "$GLIMMER_UNC_NAME" "{\"model_alias\": \"glimmer-uncensored\", \"is_default\": $({ has_qwen || has_variant glimmer; } && echo false || echo true), $gl_common}"
     echo "glimmer-uncensored -> $GLIMMER_UNC_NAME"
+  fi
+  if has_variant nano-uncensored; then  # Mistral's recommended sampling; the model always reasons
+    set_model "$NANO_NAME" "{\"model_alias\": \"nano-uncensored\", \"is_default\": $({ has_qwen || has_glimmer; } && echo false || echo true), \"is_pinned\": false, \"mtp_enabled\": true, \"temperature\": 1.0, \"top_p\": 1.0, \"min_p\": 0.005}"
+    echo "nano-uncensored -> $NANO_NAME"
   fi
   has_qwen || return 0
   local default=""
@@ -387,6 +409,21 @@ install_launchers() {
     chmod +x "$HOME/.local/bin/claude-$gl"
     echo "claude-$gl -> ~/.local/bin/claude-$gl"
   done
+  if has_variant nano-uncensored; then
+    SPLIT=$(nano_split && echo 1 || echo 0) perl -pe '
+      s/(=|--model )qwen4(?![-\w])/$1nano-uncensored/g;
+      s/^# Claude Code on the local Qwen4 model/# Claude Code on local Mistral 5 Nano uncensored/;
+      s/^(export ANTHROPIC_CUSTOM_MODEL_OPTION_NAME=).*/$1"Mistral 5 Nano uncensored (local)"/;
+      if ($ENV{SPLIT}) {
+        s/^# every tier on the one loaded model.*/# main work on Nano; subagents (Explore included) and the haiku tier (titles, summaries) on Qwen4, loaded next to it/;
+        s/ANTHROPIC_DEFAULT_HAIKU_MODEL=\S+/ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4/;
+        s/ CLAUDE_CODE_SUBAGENT_MODEL=\S+/ CLAUDE_CODE_SUBAGENT_MODEL=qwen4 CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1/;
+      }
+      $_ .= "# a cold 57 GB load plus a long first prompt can pass the 5-minute first-response limit for custom URLs\nexport CLAUDE_STREAM_IDLE_TIMEOUT_MS=900000\n" if /^export CLAUDE_CODE_ATTRIBUTION_HEADER=/;
+      ' "$HOME/.local/bin/claude-qwen" > "$HOME/.local/bin/claude-nano-uncensored"
+    chmod +x "$HOME/.local/bin/claude-nano-uncensored"
+    echo "claude-nano-uncensored -> ~/.local/bin/claude-nano-uncensored"
+  fi
   mkdir -p "$HOME/.codex"
   if [[ ! -f "$HOME/.codex/qwen.config.toml" ]]; then
     cat > "$HOME/.codex/qwen.config.toml" <<EOF
@@ -433,7 +470,7 @@ smoke_test() {
   say "Smoke test"
   local t0 t1 out
   t0=$("$PY" -c 'import time; print(time.time())')
-  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "'"$(has_qwen && echo qwen4 || { has_variant glimmer && echo glimmer || echo glimmer-uncensored; })"'",
+  out=$(curl -sf "$BASE/v1/chat/completions" -H 'Content-Type: application/json' -d '{"model": "'"$(has_qwen && echo qwen4 || { has_variant glimmer && echo glimmer || { has_variant glimmer-uncensored && echo glimmer-uncensored || echo nano-uncensored; }; })"'",
     "messages": [{"role": "user", "content": "Write a Python function that checks whether a number is prime, with a docstring."}],
     "max_tokens": 300, "temperature": 0, "chat_template_kwargs": {"enable_thinking": false}}') || die "chat request failed"
   t1=$("$PY" -c 'import time; print(time.time())')
@@ -442,6 +479,7 @@ smoke_test() {
   local launchers="claude-qwen   |   codex --profile qwen"
   has_variant glimmer && launchers="$launchers   |   claude-glimmer"
   has_variant glimmer-uncensored && launchers="$launchers   |   claude-glimmer-uncensored"
+  has_variant nano-uncensored && launchers="$launchers   |   claude-nano-uncensored"
   has_qwen || launchers="${launchers#claude-qwen   |   codex --profile qwen   |   }"
   echo "Done. Try: $launchers   |   chat at $BASE/admin/chat (admin key: $API_KEY)"
 }
@@ -468,6 +506,7 @@ fix_mlx_events
 get_model
 get_drafter
 get_glimmer
+get_nano
 build_variants
 start_server
 configure_models

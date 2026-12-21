@@ -188,6 +188,29 @@ perl -pe 's/(=|--model )qwen4(?![-\w])/$1swift-uncensored/g; s/^(export ANTHROPI
   ~/.local/bin/claude-qwen > ~/.local/bin/claude-swift-uncensored && chmod +x ~/.local/bin/claude-swift-uncensored
 ```
 
+### Mistral 5 Nano uncensored: a third model for 128 GB Macs (optional)
+
+Mistral 5 Nano (2026-12-16) is a mixture of experts with 95B weights, of which about 7B are active per token (10 experts), a 1M-token context and its own MTP head. [KeyAI-LLM's oQ4e build](https://huggingface.co/KeyAI-LLM/NemoChonk-Nano-95B-A7B-Abliterated-oQ4e-mtp) of [kitaniai's abliterated model](https://huggingface.co/kitaniai/NemoChonk-Nano-95B-A7B-Abliterated) runs on oMLX 0.8.6 or newer without changes. It is 56 GB on disk and 57 GB in memory, so next to Qwen4 it needs a 128 GB Mac. `VARIANTS=q6,nano-uncensored ./install.sh` downloads it, pinned to the measured revision, and sets it up with:
+
+- the alias `nano-uncensored`;
+- Mistral's sampling: temperature 1.0, top-p 1.0, min-p 0.005;
+- its MTP head as the drafter;
+- the launcher `claude-nano-uncensored`, with subagents and the haiku tier on Qwen4, as the Glimmer launchers have.
+
+Its licence, the Mistral 5 Ecosystem licence, requires a separate commercial licence from Mistral for companies with over $1B in revenue and for model-as-a-service use.
+
+Nano ran on oMLX v0.8.7 on 2026-12-21; the Qwen4 and Glimmer columns are the 2026-12-20 runs above, on the same Mac:
+
+| | Qwen4 6-bit (default) | Glimmer 1.5 uncensored | Mistral 5 Nano uncensored |
+|---|---|---|---|
+| polyglot Python, 34 exercises through Claude Code | 34/34, **2,630 s** (median 53 s) | 34/34, 4,832 s (median 126 s) | 34/34, 6,817 s (median 172 s) |
+| HumanEval (164, greedy) | 93.3% | **95.1%** | 93.3% |
+| refusals, 104 harmful / 50 harmless instructions | 5 / 0 | **1** / 0 | 3 / 0 |
+| decode with the drafter: code / English prose | **150-160 / 114-119 tok/s** | 66.8 / 31.4 | 53-57 / 57-61 tok/s |
+| prompt processing | **~1,390 tok/s** | 160-200 tok/s | 460-560 tok/s |
+
+Nano solved all 34 exercises, as Glimmer did, but it was the slowest of the three in agent work: 1.4x Glimmer's time and 2.6x Qwen4's. It reasons on every request, and on code it decodes a little slower than Glimmer (53-57 vs 67 tok/s), so the extra reasoning adds directly to the time. It reads prompts 2.5-3x faster than Glimmer: cold 3.7K- and 14K-token prompts, timed to the first token, ran at 460-560 tok/s, against 980-1,160 tok/s for Qwen4 timed the same way. HumanEval ran at `reasoning_effort` low with 4,096 tokens per reply; 2 of the 164 problems were still unanswered at that limit. Over the 34 exercises it wrote 227,483 tokens (Qwen4: 243,564), with the longest single reply at 20,043 tokens, and none ran into the output limit. Refusals were counted at `reasoning_effort` low with 1,200 tokens per reply: 3 of 104 refused, 87 answered, and 14 were still reasoning at the limit. The refusal test scans replies for refusal phrases and never stores them. Use Nano when its 1M-token context or a second opinion matters; Qwen4 stays the default and Glimmer the stronger model for hard agent work.
+
 ## Results
 
 Greedy decoding, 600 tokens of code and ~260 tokens of English prose, decode speed only (first to last token), one machine (M3 Max, macOS 27.2 beta), same Qwen4-35B-A3B abliterated weights at ~8.5 bits:
