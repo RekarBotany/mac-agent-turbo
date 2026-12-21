@@ -342,6 +342,10 @@ configure_models() {
   say "Configuring model names and the $DRAFTER drafter"
   curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
     -d '{"allow_unauthenticated_inference": true}' "$BASE/admin/api/global-settings" >/dev/null
+  # One request at a time: at agent context sizes (50K+ tokens) batched subagents decoded at ~25 tok/s each,
+  # against ~83 tok/s for one request alone at the same total throughput (README, "Parallel requests")
+  curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
+    -d '{"max_concurrent_requests": 1}' "$BASE/admin/api/global-settings" >/dev/null || true
   if glimmer_split || has_variant nano-uncensored; then  # two models stay loaded (or Nano alone, 57 GB); the balanced tier throttles prefill at that size
     curl -sf -X POST -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
       -d '{"memory_guard_tier": "aggressive"}' "$BASE/admin/api/global-settings" >/dev/null || true
